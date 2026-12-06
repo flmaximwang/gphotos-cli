@@ -1,0 +1,54 @@
+{
+  "anchor": null,
+  "radius": 120,
+  "grayRadius": 250,
+  "days": 3,
+  "maxScan": 400,
+  "concurrency": 5,
+  "dailyAlbumPrefix": "日常",
+  "timelessAlbum": "随时随地-留念",
+  "unclassifiedAlbum": "❓未归档",
+  "backfillMaxHours": 8,
+  "keepTimelineThemes": ["portrait", "landscape"],
+  "alwaysKeepTimelineThemes": ["cover"],
+  "keepTimelineMinRating": 3,
+  "laionThresholds": [4.5, 5.2, 5.8, 6.4],
+  "residentAreas": [
+    {
+      "name": "Example District",
+      "keywords": ["Example District"],
+      "polygon": [
+        [10.02, 10.01],
+        [10.02, 10.05],
+        [9.98, 10.05],
+        [9.98, 10.01]
+      ]
+    }
+  ],
+  "themeAlbums": {
+    "portrait": "📌肖像",
+    "landscape": "📌风景",
+    "cover": "📌封面",
+    "food_home": "📌吃饭",
+    "food_restaurant": "📌餐馆",
+    "selfie": "📌自拍",
+    "group_photo": "📌合影"
+  },
+  "ratingAlbums": {
+    "1": "⭐️",
+    "2": "⭐️⭐️",
+    "3": "⭐️⭐️⭐️",
+    "4": "⭐️⭐️⭐️⭐️",
+    "5": "⭐️⭐️⭐️⭐️⭐️"
+  },
+  "classGroups": {
+    "documents": ["Books & magazines", "Receipts", "Identity"],
+    "screenshots": ["Screenshots & recordings"],
+    "media": ["Videos", "Collages", "Animations"]
+  },
+  "ratingGroups": {
+    "keep": [4, 5],
+    "review": [3],
+    "reject": [1, 2]
+  }
+}

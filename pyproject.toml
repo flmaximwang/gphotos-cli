@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gphotos-cli"
+version = "0.1.0"
+description = "CLI for Google Photos automation, 3D trip/theme/aesthetic organization, and LAION aesthetic rating"
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "flmaximwang" }]
+keywords = ["google-photos", "cli", "laion", "aesthetic", "automation"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Graphics",
+]
+dependencies = [
+    "pillow>=10.0",
+    "numpy>=1.26",
+    "torch>=2.2",
+    "transformers>=4.40",
+    "huggingface-hub>=0.23",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.urls]
+Homepage = "https://github.com/flmaximwang/gphotos-cli"
+
+[project.scripts]
+gphotos = "gphotos_cli.cli:main"
+gphotos-cli = "gphotos_cli.cli:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["gphotos_cli", "gphotos_cli.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+gphotos_cli = ["js/*.mjs", "js/lib/*.mjs"]
