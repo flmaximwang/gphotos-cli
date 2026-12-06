@@ -29,7 +29,7 @@ gphotos classify [options] <target...>
   --rater SPEC           laion (default), jev, jev:<model>, or none
   --threshold FLOAT      group confidence floor, 0..1 (default 0.55)
   --thresholds T2,T3,T4,T5   LAION star cutoffs (default 4.5,5.2,5.8,6.4)
-  --keep-min-rating N    timeline floor for portrait/landscape (default 3)
+  --keep-min-rating N    timeline floor for portrait/landscape (default 3; >= 1, no upper cap)
   --concurrency N        parallel classifier calls (default 4)
   --timeout N            per-call timeout in seconds (default 30)
   --device auto|mps|cpu  LAION device (default auto)
@@ -42,6 +42,11 @@ gphotos classify [options] <target...>
 Defaults can also come from `GPHOTOS_CLASSIFIER` / `GPHOTOS_RATER` in the
 environment or dotenv file. If neither `--classes` nor `--rate` is given,
 `theme` is used. `--rate` with `--rater none` and no groups is rejected.
+
+`--rater jev:<model>` reuses that model for the combined classifier call when
+neither `--classifier` nor `GPHOTOS_CLASSIFIER` selects one. `--keep-min-rating`
+accepts any integer `>= 1` (no upper cap), so custom rating scales with more
+than five labels can use larger floors.
 
 ## Targets
 
@@ -156,7 +161,9 @@ Cutoffs map a LAION score to stars: `< T2` → 1, `< T3` → 2, `< T4` → 3,
 `< T5` → 4, else 5.
 
 `ratingGroups` entries support `labels`, `albums`, `thresholds`, `criteria`, and
-`minKeepRating`:
+`minKeepRating`. `labels` is a list of label names (a `{label: description}`
+mapping is also accepted and becomes the criteria). Albums not overridden in
+`albums` inherit the global `ratingAlbums` mapping by position:
 
 ```json
 {
@@ -176,6 +183,7 @@ Raters:
 - `laion` — local LAION Aesthetic Predictor V2 (default). Continuous score plus
   stars. Loads the CLIP backbone once per run.
 - `jev` — asks the vision classifier for an expected 1–5 score; no local model.
+  `jev:<model>` pins the model used for that combined call.
 - `none` — disable rating (valid if at least one class group remains).
 
 Rating is skipped automatically for labels in `skipRatingLabels` (`cover`,
@@ -233,8 +241,14 @@ One JSON document on stdout:
 | `put` | Place in `albums`; archive when `shouldArchive` | `put --album A` then `archive --allow-no-album` if archived |
 | `document` | Native document category in `documentType`; always archived | `put --document TYPE` |
 | `rate` | Rating only, no class groups | `put --album <ratingAlbum> --no-archive`, keep timeline |
-| `confirm` | Low confidence; nothing planned | review, then classify again or place manually |
+| `confirm` | Low confidence or a failed rating; nothing planned | review, then classify again or place manually |
 | `error` | Target unreadable/unclassifiable | inspect `error` |
+
+`confirmReason` says why a result needs a human: `low_confidence`,
+`food_home_vs_restaurant`, or `rating_error`. When the LAION rater fails for a
+photo that needed a rating, the result is `action: confirm`,
+`shouldArchive: false`, `rating: null`, and `ratingError: "<message>"` — a
+failed rating is never silently archived.
 
 ### Retention
 

@@ -152,9 +152,12 @@ maps, skip-rating labels, and keep-timeline labels for your installation.
 
 `--rate` accepts `stars` (aliases `1-5`, `aesthetic`), `stars:T2,T3,T4,T5` to
 override cutoffs, a bare `T2,T3,T4,T5`, a `ratingGroups` key from config, or an
-inline `name=1:A,2:B` mapping. `--rater` selects the backend: `laion` (local,
-default), `jev` (the vision backend's own score), or `none`. `--thresholds` only
-applies with `--rate` and only affects the LAION mapping.
+inline `name=1:A,2:B` mapping. A `ratingGroups` entry that omits `albums`
+inherits the global `ratingAlbums` by position, and `labels` may be a list or a
+`{label: description}` mapping. `--rater` selects the backend: `laion` (local,
+default), `jev` (the vision backend's own score), `jev:<model>` (pin that model
+for the combined call), or `none`. `--thresholds` only applies with `--rate` and
+only affects the LAION mapping.
 
 The LAION score → star mapping is: `< T2` → 1, `< T3` → 2, `< T4` → 3, `< T5` → 4,
 otherwise 5. Defaults are `4.5,5.2,5.8,6.4`.
@@ -169,11 +172,12 @@ plan. Each result carries:
 | `action` | `put`, `document`, `rate`, `confirm`, or `error`. |
 | `classes` | Per-group `{label, confidence, probabilities, skippedRating}`. |
 | `theme` / `themeConfidence` | Primary group answer. |
-| `rating`, `ratingAlbum`, `ratingSource` | Optional star result and album. |
+| `rating`, `ratingAlbum`, `ratingSource` | Optional star result and album (`rating` is `null` when rating failed). |
 | `documentType` | Native document category when the item is a document. |
 | `albums` / `suggestedAlbums` | Planned albums (empty for `confirm`). |
 | `keepOnTimeline` / `shouldArchive` | Retention decision. |
-| `confirmReason` | `low_confidence` or `food_home_vs_restaurant`. |
+| `confirmReason` | `low_confidence`, `food_home_vs_restaurant`, or `rating_error`. |
+| `ratingError` | Present when the rater failed; the item becomes `confirm`. |
 
 `grouped` contains `putByAlbum`, `putByGroup`, `putRatings`, `documents`,
 `keepOnTimeline`, `archive`, `confirm`, and `errors` — ready to feed into `put`
@@ -186,15 +190,18 @@ With the default `theme` + `document_type` groups:
 - `cover` (`📌封面`) is always `keepOnTimeline`; apply its album with
   `put --no-archive`.
 - `portrait` and `landscape` stay on the timeline at `>= --keep-min-rating`
-  stars (default 3); below that they are archived.
+  stars (default 3; any integer `>= 1`, no upper cap); below that they are
+  archived.
 - Every other theme with an album is archived after placement.
 - A document answer (`document` theme, or any non-`none` `document_type`) skips
   rating, clears albums, and becomes `action: document` with `shouldArchive:
   true`.
 
 Confidence below `--threshold` turns the item into `action: confirm`; ambiguous
-home-vs-restaurant food adds `food_home_vs_restaurant`. Confirm items are never
-auto-archived.
+home-vs-restaurant food adds `food_home_vs_restaurant`. If the rater itself
+fails on a photo that needed a rating, the item is `confirm` with
+`confirmReason: rating_error`, `rating: null`, and `shouldArchive: false`.
+Confirm items are never auto-archived.
 
 Apply the plan explicitly, for example:
 

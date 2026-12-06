@@ -101,7 +101,9 @@ generic and contain no location data. In particular:
 - `residentAreas` accepts `polygon`, `bbox`, `circle`, or a plain name matched
   against place names.
 - `classGroups` and `ratingGroups` let you define reusable label sets and rating
-  buckets for `classify`.
+  buckets for `classify`. A `classGroups.<name>.labels` may be a list or a
+  `{label: description}` mapping; a `ratingGroups` entry may omit `albums` and
+  inherit the global `ratingAlbums` mapping by position.
 
 ### Provider credentials
 
@@ -210,10 +212,10 @@ gphotos classify \
 | `--classes GROUP` | Add one classification question. Repeat for multiple groups. Accepts a built-in preset (`theme`, `document_type`, `legacy`), a config-defined `classGroups` entry, or an inline list (`mood=happy,calm` or `cat,dog,other`). |
 | `--rate SPEC` | Produce a rating. `stars` is the standard 1–5 star scale; `none` disables rating. |
 | `--classifier NAME` | Visual classifier backend (default: `jev`). |
-| `--rater laion\|jev\|none` | Rating backend. `laion` is the local LAION V2 model, `jev` asks the vision backend for an expected score, `none` disables rating. |
+| `--rater laion\|jev\|none` | Rating backend. `laion` is the local LAION V2 model, `jev` asks the vision backend for an expected score, `none` disables rating. `jev:<model>` pins that model for the combined classifier call. |
 | `--threshold FLOAT` | Confidence below which a group answer is sent to manual confirmation (default `0.55`). |
 | `--thresholds T2,T3,T4,T5` | Four ascending star cutoffs when the LAION rater is used (default `4.5,5.2,5.8,6.4`). |
-| `--keep-min-rating N` | Minimum star rating for `portrait`/`landscape` to stay on the main timeline (default `3`). |
+| `--keep-min-rating N` | Minimum star rating for `portrait`/`landscape` to stay on the main timeline (default `3`; any integer `>= 1`, no upper cap). |
 | `--list-models` | Show available classifier/rater backends and whether they are configured. |
 | `--list-presets` | Show built-in and config-defined class presets, their labels, and album mappings. |
 
@@ -228,6 +230,10 @@ The default `theme` + `document_type` pass implements this policy:
   `--keep-min-rating`) stay unarchived on the main timeline.
 - Every other theme, plus `portrait`/`landscape` below the minimum, is archived
   after being placed in its album.
+
+If a rating that the decision needs fails, the item is planned as `confirm`
+with `confirmReason: "rating_error"`, `rating: null`, and `shouldArchive:
+false`; a failed rating is never silently archived.
 
 #### Native document types
 
