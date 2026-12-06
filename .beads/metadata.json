@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "gphotos",
+  "project_id": "189b04a4-6c3b-4c0c-bb22-3c99681688ee"
+}
