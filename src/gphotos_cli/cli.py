@@ -80,7 +80,7 @@ Subcommands:
                                 Inspect or update the persisted trip state
   thumbs [--limit N] <key...>   Export thumbnails for visual classification
   classify <target...>          Delegate to `gphotos_cli.classify` (composable;
-                                --mode 3d|legacy, --model, --provider, ...)
+                                --classes, --rate, --classifier, --rater, ...)
   rate <target...>              Delegate to `gphotos_cli.rate` (LAION aesthetic)
   put|apply [--album NAME]... [--no-archive] [--dry-run] <key...>
                                 Add to albums (auto-created) -> verify ->
@@ -1044,8 +1044,31 @@ def _run(argv: Sequence[str]) -> int:
     return rc or 1
 
 
+def _sanitize_foreign_sys_path() -> None:
+    """Remove foreign site-packages injected via PYTHONPATH from another Python venv."""
+    import os
+
+    raw = os.environ.get("PYTHONPATH", "")
+    if not raw:
+        return
+    own_prefix = os.path.realpath(sys.prefix)
+    injected = {os.path.realpath(p) for p in raw.split(os.pathsep) if p}
+    cleaned: list[str] = []
+    for entry in sys.path:
+        real = os.path.realpath(entry) if entry else ""
+        if (
+            real in injected
+            and ("site-packages" in real or "dist-packages" in real)
+            and not real.startswith(own_prefix + os.sep)
+        ):
+            continue
+        cleaned.append(entry)
+    sys.path[:] = cleaned
+
+
 def main(argv: list[str] | None = None) -> None:
     """CLI entry point; exits non-zero via :class:`SystemExit`."""
+    _sanitize_foreign_sys_path()
     args = list(sys.argv[1:] if argv is None else argv)
     try:
         rc = _run(args)
