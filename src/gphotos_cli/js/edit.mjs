@@ -1922,6 +1922,7 @@ export async function runEdit({ page, config, log }) {
   // Plan automatic location backfill up-front (one metadata pass + one feed harvest).
   let autoPlan = null;
   if (autoLocationMode) {
+    await loadFeed(page, log);
     log(`auto-location: 读取 ${keys.length} 张照片的元数据…`);
     const targetRpc = await metaAll(page, keys, { concurrency: config.concurrency, log });
     const targets = keys.map(k => ({ key: k, ...(targetRpc.byKey.get(k) || {}) }));
