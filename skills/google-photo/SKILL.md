@@ -280,6 +280,7 @@ the original file's EXIF.
 - `references/upload.md` — uploads, albums, archiving, dedup.
 - `references/download.md` — originals, album downloads, EXIF audit.
 - `references/unclassified.md` — library sweep and triage album.
+- `references/restore-albums.md` — mirror Apple Photos album membership back into Google Photos (RPC only, incremental).
 
 ## Troubleshooting
 
