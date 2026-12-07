@@ -66,5 +66,5 @@ Apple 的「实验室」映射到 Google 现有的主题相册「📌 实验室�
 2. `loadFeed` / `ensurePhotosPage` 偶发 `page.goto timed out after 60000ms waiting for domcontentloaded`。绕过：`page.goto(url, { waitUntil: "commit" })` 然后轮询 `window.WIZ_global_data` 的 `SNlM0e && FdrFJe && cfb2h` 就绪。
 3. 长任务不要跑在 5 分钟上限的沙箱里（会被杀并留下持锁孤儿进程）；用 background + 日志。
 4. 偶发瞬时失败：进程 `RC=8` 且日志全空 —— 直接重跑。
-5. 建出来的相册可能有重复标题（历史上手工建过、或旧 DOM 流程掉字）。重跑前先 `listAlbums` 看一眼；清理用 `deleteAlbumRpc`（只删相册容器，照片留在库里）。
+5. 建出来的相册可能有重复标题（历史上手工建过、或旧 DOM 流程掉字）。重跑前先 `listAlbums` 看一眼；清理用 `tools/realign/merge_duplicates.mjs`：把多余同名相册的照片并入 count 最大的那个（逐张复核已入册才动手），再 `deleteAlbumRpc` 删掉多余容器（只删容器，照片留在库里）。纯重复创建的相册合并后 count 不变，属正常。
 6. 中文标题别走键盘输入（会掉字，产生 `山-`、`利-2018.07.29` 这类烂名字）；RPC 建册直接传 title 没有这个问题。
