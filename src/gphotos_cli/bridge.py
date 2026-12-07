@@ -99,6 +99,9 @@ def build_bootstrap_script(
         f"const {{ run }} = await import(pathToFileURL({runner}).href);\n"
         f"await run({cfg}, {{ "
         'taskSpace: typeof taskSpace === "function" ? taskSpace : undefined, '
+        'listTaskSpaces: typeof listTaskSpaces === "function" ? listTaskSpaces : undefined, '
+        'takeOverTaskSpace: typeof takeOverTaskSpace === "function" ? takeOverTaskSpace : undefined, '
+        'claimTaskSpace: typeof claimTaskSpace === "function" ? claimTaskSpace : undefined, '
         f"stateDir: {state} }});\n"
     )
 
@@ -129,10 +132,29 @@ def _lock_timeout() -> float:
         return 1800.0
 
 
-def _state_lock_path(state_dir: Path) -> Path:
+def _sanitize_space_id(space_id: str | int | None) -> str | None:
+    if space_id is None:
+        return None
+    raw = str(space_id).strip()
+    if not raw:
+        return None
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", raw)
+
+
+def _state_lock_path(
+    state_dir: Path,
+    space_id: str | int | None = None,
+    *,
+    session_meta: bool = False,
+) -> Path:
     override = os.environ.get("GPHOTOS_LOCK_FILE")
     if override:
         return Path(override).expanduser()
+    safe_space = _sanitize_space_id(space_id)
+    if safe_space:
+        return state_dir / f".gphotos.space-{safe_space}.lock"
+    if session_meta:
+        return state_dir / ".gphotos.sessions.lock"
     return state_dir / ".gphotos.lock"
 
 
@@ -175,12 +197,15 @@ def run_js(
     state_dir: Path,
     needs_browser: bool = True,
     cmd_name: str = "run",
+    space_id: str | int | None = None,
 ) -> tuple[int, str, dict[str, Any] | None]:
     """Execute ``run_cfg`` through the JS runner.
 
     Returns ``(rc, combined_output, parsed_result_json)``.  Browser runs are
-    wrapped in the shared ``.gphotos.lock`` unless ``GPHOTOS_NO_LOCK=1``; the
-    timeout is ``GPHOTOS_LOCK_TIMEOUT`` (default 1800s, exit code 75 on expiry).
+    wrapped in an ``flock`` lock unless ``GPHOTOS_NO_LOCK=1``:
+    - per-space lock (``.gphotos.space-<id>.lock``) when targeting a TaskSpace
+    - session metadata lock (``.gphotos.sessions.lock``) for ``launch`` / ``status`` / ``close --all``
+    - shared ephemeral lock (``.gphotos.lock``) for one-shot runs.
     """
     state_dir = Path(state_dir).expanduser()
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -201,14 +226,32 @@ def run_js(
         message = "⚠️ 找不到 ego-browser (set EGO_BIN or install ego-browser)"
         return 1, message + "\n", None
 
+    mode = str((run_cfg or {}).get("mode") or "")
+    effective_space = space_id
+    if effective_space is None and isinstance(run_cfg, dict):
+        effective_space = run_cfg.get("spaceId")
+        if effective_space is None:
+            effective_space = run_cfg.get("space_id")
+        if effective_space is None and mode == "close":
+            close_opts = (run_cfg.get("extra") or {}).get("close") or {}
+            if not close_opts.get("all") and not close_opts.get("expired"):
+                effective_space = close_opts.get("spaceId")
+
+    session_meta = mode in ("launch", "session_status", "close") and effective_space is None
+
     command = [ego, "nodejs"]
     if os.environ.get("GPHOTOS_NO_LOCK") == "1":
         rc, output = _run_process(command, script)
     else:
         timeout = _lock_timeout()
+        lock_path = _state_lock_path(
+            state_dir,
+            effective_space,
+            session_meta=session_meta,
+        )
         try:
             with lock.acquire_lock(
-                _state_lock_path(state_dir),
+                lock_path,
                 timeout,
                 cmd_info=[cmd_name, *command],
             ):

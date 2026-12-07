@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib
 import json
 import math
+import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -67,8 +68,18 @@ Global options (accepted before the subcommand):
                                 or ~/.config/gphotos)
   --env-file PATH               Dotenv file with model/provider credentials
                                 (default: $GPHOTOS_ENV_FILE or <state-dir>/.env)
+  --space ID                    Reuse an open ego-browser TaskSpace session
+                                (also accepted after any browser subcommand or
+                                via $GPHOTOS_SPACE_ID; omit for ephemeral mode)
 
 Subcommands:
+  launch [--name NAME] [--ttl SECONDS] [--id-only]
+                                Create and warm a reusable ego-browser TaskSpace
+                                on photos.google.com (p1); prints space_id JSON
+  close [ID] [--space ID | --all | --expired]
+                                Finish and close TaskSpace session(s) cleanly
+  status [--offline]            List tracked TaskSpace sessions (reconciled with
+                                ego-browser unless --offline)
   monitor [--days N] [--limit N]
                                 Deterministic 3D cron monitor output
                                 (STATUS: IDLE / ACTION_NEEDED / ERROR); exits 0
@@ -138,6 +149,8 @@ class Command:
     monitor_mode: bool = False
     delegate: str | None = None
     args: list[str] = field(default_factory=list)
+    space_id: str | int | None = None
+    id_only: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -197,18 +210,30 @@ def _pick_value(raw: str) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _normalize_space_id(raw: str | int | None) -> str | int | None:
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return int(s, 10)
+    return s
+
+
 def _split_globals(
     argv: Sequence[str],
-) -> tuple[str | None, str | None, list[str], str | None]:
+) -> tuple[str | None, str | None, str | None, list[str], str | None]:
     state_arg: str | None = None
     env_arg: str | None = None
+    space_arg: str | None = None
     index = 0
     while index < len(argv):
         token = argv[index]
         if token in ("--version", "-V"):
-            return state_arg, env_arg, [], "version"
+            return state_arg, env_arg, space_arg, [], "version"
         if token in ("-h", "--help"):
-            return state_arg, env_arg, [], "help"
+            return state_arg, env_arg, space_arg, [], "help"
         if token == "--state-dir":
             state_arg = _need(argv, index, token, "gphotos")
             index += 2
@@ -225,10 +250,150 @@ def _split_globals(
             env_arg = token.split("=", 1)[1]
             index += 1
             continue
+        if token == "--space":
+            space_arg = _need(argv, index, token, "gphotos")
+            index += 2
+            continue
+        if token.startswith("--space="):
+            space_arg = token.split("=", 1)[1]
+            index += 1
+            continue
         if token.startswith("-") and token != "-":
             _err(f"unknown global option: {token}")
         break
-    return state_arg, env_arg, list(argv[index:]), None
+    return state_arg, env_arg, space_arg, list(argv[index:]), None
+
+
+def _extract_space_flag(
+    args: Sequence[str], prefix: str
+) -> tuple[str | None, list[str]]:
+    space_arg: str | None = None
+    remaining: list[str] = []
+    index = 0
+    after_dd = False
+    while index < len(args):
+        token = args[index]
+        if after_dd:
+            remaining.append(token)
+            index += 1
+            continue
+        if token == "--":
+            after_dd = True
+            remaining.append(token)
+            index += 1
+            continue
+        if token == "--space":
+            space_arg = _need(args, index, token, prefix)
+            index += 2
+            continue
+        if token.startswith("--space="):
+            space_arg = token.split("=", 1)[1]
+            index += 1
+            continue
+        remaining.append(token)
+        index += 1
+    return space_arg, remaining
+
+
+def _parse_launch(args: Sequence[str]) -> tuple[dict[str, Any], bool]:
+    opts: dict[str, Any] = {}
+    id_only = False
+    index = 0
+    while index < len(args):
+        token = args[index]
+        eq = _split_eq(token)
+        if token == "--name":
+            opts["name"] = _need(args, index, token, "launch")
+            index += 2
+        elif eq and eq[0] == "--name":
+            opts["name"] = eq[1]
+            index += 1
+        elif token == "--ttl":
+            opts["ttlSec"] = _int_value(
+                _need(args, index, token, "launch"), "--ttl", "launch", minimum=60
+            )
+            index += 2
+        elif eq and eq[0] == "--ttl":
+            opts["ttlSec"] = _int_value(eq[1], "--ttl", "launch", minimum=60)
+            index += 1
+        elif token == "--id-only":
+            id_only = True
+            index += 1
+        elif token == "--json":
+            id_only = False
+            index += 1
+        elif token.startswith("-") and token != "-":
+            _err(f"launch: unknown option {token}")
+        else:
+            _err(f"launch: unexpected argument {token}")
+    return {"mode": "launch", "extra": {"launch": opts}}, id_only
+
+
+def _parse_close(
+    args: Sequence[str], inherited_space: str | int | None
+) -> tuple[dict[str, Any], str | int | None]:
+    close_all = False
+    close_expired = False
+    explicit_space: str | int | None = None
+    index = 0
+    while index < len(args):
+        token = args[index]
+        eq = _split_eq(token)
+        if token == "--all":
+            close_all = True
+            index += 1
+        elif token == "--expired":
+            close_expired = True
+            index += 1
+        elif token == "--space":
+            explicit_space = _normalize_space_id(_need(args, index, token, "close"))
+            index += 2
+        elif eq and eq[0] == "--space":
+            explicit_space = _normalize_space_id(eq[1])
+            index += 1
+        elif token.startswith("-") and token != "-":
+            _err(f"close: unknown option {token}")
+        else:
+            if explicit_space is not None:
+                _err(f"close: unexpected extra space id {token}")
+            explicit_space = _normalize_space_id(token)
+            index += 1
+
+    target_space = explicit_space if explicit_space is not None else inherited_space
+    if not close_all and not close_expired and target_space is None:
+        _err("close: specify --space <id>, set GPHOTOS_SPACE_ID, or pass --all / --expired")
+
+    opts: dict[str, Any] = {
+        "all": close_all,
+        "expired": close_expired,
+    }
+    if target_space is not None and not close_all and not close_expired:
+        opts["spaceId"] = target_space
+    elif explicit_space is not None:
+        opts["spaceId"] = explicit_space
+
+    cfg: dict[str, Any] = {"mode": "close", "extra": {"close": opts}}
+    lock_space = opts.get("spaceId") if (not close_all and not close_expired) else None
+    if lock_space is not None:
+        cfg["spaceId"] = lock_space
+    return cfg, lock_space
+
+
+def _parse_status(args: Sequence[str]) -> tuple[dict[str, Any], bool]:
+    offline = False
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if token == "--offline":
+            offline = True
+            index += 1
+        elif token == "--json":
+            index += 1
+        elif token.startswith("-") and token != "-":
+            _err(f"status: unknown option {token}")
+        else:
+            _err(f"status: unexpected argument {token}")
+    return {"mode": "session_status"}, (not offline)
 
 
 # ---------------------------------------------------------------------------
@@ -896,9 +1061,15 @@ def _parse_unclassified(args: Sequence[str]) -> dict[str, Any]:
 def parse_command(argv: Sequence[str] | None = None) -> Command:
     """Parse ``argv`` into a :class:`Command` (raises :class:`UsageError`)."""
     argv = list(sys.argv[1:] if argv is None else argv)
-    state_arg, env_arg, rest, action = _split_globals(argv)
+    state_arg, env_arg, global_space_arg, rest, action = _split_globals(argv)
     state_dir = config.resolve_state_dir(state_arg)
     env_file = config.resolve_env_file(state_dir, env_arg)
+    env_space = _normalize_space_id(os.environ.get("GPHOTOS_SPACE_ID"))
+    inherited_space = (
+        _normalize_space_id(global_space_arg)
+        if global_space_arg is not None
+        else env_space
+    )
 
     def _command(name: str, **kwargs: Any) -> Command:
         return Command(name=name, state_dir=state_dir, env_file=env_file, **kwargs)
@@ -915,18 +1086,69 @@ def parse_command(argv: Sequence[str] | None = None) -> Command:
     if name in ("help", "-h", "--help") or (args and args[0] in ("-h", "--help")):
         return _command("help")
 
-    if name == "monitor":
+    if name == "launch":
+        launch_cfg, id_only = _parse_launch(args)
         return _command(
-            "monitor",
-            run_cfg=_parse_scan(args, "monitor"),
+            "launch",
+            run_cfg=launch_cfg,
             needs_browser=True,
+            cmd_name="launch",
+            id_only=id_only,
+        )
+    if name == "close":
+        close_cfg, lock_space = _parse_close(args, inherited_space)
+        return _command(
+            "close",
+            run_cfg=close_cfg,
+            needs_browser=True,
+            cmd_name="close",
+            space_id=lock_space,
+        )
+    if name == "status":
+        status_cfg, needs_browser = _parse_status(args)
+        return _command(
+            "status",
+            run_cfg=status_cfg,
+            needs_browser=needs_browser,
+            cmd_name="status",
+        )
+
+    def _browser_cmd(
+        cmd_key: str,
+        parser: Any,
+        *,
+        cmd_name: str | None = None,
+        monitor_mode: bool = False,
+    ) -> Command:
+        sub_space, clean_args = _extract_space_flag(args, cmd_name or cmd_key)
+        effective_space = (
+            _normalize_space_id(sub_space)
+            if sub_space is not None
+            else inherited_space
+        )
+        run_cfg = parser(clean_args)
+        if effective_space is not None:
+            run_cfg["spaceId"] = effective_space
+        return _command(
+            cmd_key,
+            run_cfg=run_cfg,
+            needs_browser=True,
+            cmd_name=cmd_name or cmd_key,
+            monitor_mode=monitor_mode,
+            space_id=effective_space,
+        )
+
+    if name == "monitor":
+        return _browser_cmd(
+            "monitor",
+            lambda a: _parse_scan(a, "monitor"),
             cmd_name="monitor",
             monitor_mode=True,
         )
     if name == "scan":
-        return _command("scan", run_cfg=_parse_scan(args, "scan"), cmd_name="scan")
+        return _browser_cmd("scan", lambda a: _parse_scan(a, "scan"), cmd_name="scan")
     if name in ("metadata", "meta", "info"):
-        return _command("metadata", run_cfg=_parse_metadata(args), cmd_name=name)
+        return _browser_cmd("metadata", _parse_metadata, cmd_name=name)
     if name == "trip":
         return _command(
             "trip",
@@ -935,25 +1157,17 @@ def parse_command(argv: Sequence[str] | None = None) -> Command:
             cmd_name="trip",
         )
     if name == "thumbs":
-        return _command("thumbs", run_cfg=_parse_thumbs(args), cmd_name="thumbs")
+        return _browser_cmd("thumbs", _parse_thumbs, cmd_name="thumbs")
     if name == "classify":
         return _command("classify", delegate="classify", args=args)
     if name == "rate":
         return _command("rate", delegate="rate", args=args)
     if name in ("put", "apply"):
-        return _command(
-            "put",
-            run_cfg=_parse_put(args, name),
-            cmd_name=name,
-        )
+        return _browser_cmd("put", lambda a: _parse_put(a, name), cmd_name=name)
     if name == "archive":
-        return _command("archive", run_cfg=_parse_archive(args), cmd_name="archive")
+        return _browser_cmd("archive", _parse_archive, cmd_name="archive")
     if name in ("delete", "trash"):
-        return _command(
-            "delete",
-            run_cfg=_parse_delete(args, name),
-            cmd_name=name,
-        )
+        return _browser_cmd("delete", lambda a: _parse_delete(a, name), cmd_name=name)
     if name == "ignore":
         if not args:
             _err("usage: gphotos ignore <mediaKey> [reason]")
@@ -961,15 +1175,13 @@ def parse_command(argv: Sequence[str] | None = None) -> Command:
             _err(f"ignore: unexpected argument(s): {' '.join(args[2:])}")
         return _command("ignore", args=[args[0], args[1] if len(args) > 1 else "not_lab"])
     if name == "upload":
-        return _command("upload", run_cfg=_parse_upload(args), cmd_name="upload")
+        return _browser_cmd("upload", _parse_upload, cmd_name="upload")
     if name == "download":
-        return _command("download", run_cfg=_parse_download(args), cmd_name="download")
+        return _browser_cmd("download", _parse_download, cmd_name="download")
     if name == "edit":
-        return _command("edit", run_cfg=_parse_edit(args), cmd_name="edit")
+        return _browser_cmd("edit", _parse_edit, cmd_name="edit")
     if name == "unclassified":
-        return _command(
-            "unclassified", run_cfg=_parse_unclassified(args), cmd_name="unclassified"
-        )
+        return _browser_cmd("unclassified", _parse_unclassified, cmd_name="unclassified")
 
     _err(f"unknown subcommand: {name}")
     raise AssertionError("unreachable")  # pragma: no cover
@@ -1022,7 +1234,7 @@ def _run(argv: Sequence[str]) -> int:
     if command.env_file.is_file():
         config.apply_proxy_env(config.load_dotenv(command.env_file))
 
-    rc, raw_output, _result = bridge.run_js(
+    rc, raw_output, result = bridge.run_js(
         command.run_cfg or {},
         state_dir=command.state_dir,
         needs_browser=command.needs_browser,
@@ -1032,6 +1244,10 @@ def _run(argv: Sequence[str]) -> int:
     if command.monitor_mode:
         print(monitor.format_monitor_output(rc, raw_output))
         return 0
+
+    if command.id_only and isinstance(result, dict) and result.get("space_id") is not None:
+        print(result["space_id"])
+        return rc
 
     payload = bridge.extract_result_payload(raw_output)
     if payload is not None:
