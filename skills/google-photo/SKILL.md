@@ -1,7 +1,7 @@
 ---
 name: google-photo
 description: "Organize Google Photos: classify, rate, edit, archive."
-version: 3.1.0
+version: 3.2.0
 author: Hermes Agent
 license: MIT
 platforms: [macos]
@@ -112,6 +112,9 @@ to stdout; mutations happen only through `put`, `archive`, `edit`, and `delete`.
 | `put --album NAME ... [--no-archive] [--dry-run] <key...>` | Add to one or more albums (at least one `--album` required), then archive; alias `apply`. |
 | `put --document TYPE [--no-archive] [--dry-run] <key...>` | Add to a native document category (not combinable with `--album`). |
 | `put --screenshot [--dry-run] <key...>` | Add to Screenshots & recordings. |
+| `take --album NAME ... [--album-key KEY] [--unarchive] [--dry-run] <key...>` | Reverse `put`: remove photos from one or more albums (keeps photos in library), verify removal, optional `--unarchive`. |
+| `take --document [TYPE] [--unarchive] [--dry-run] <key...>` | Remove photos from native Google Photos Documents (optional `--unarchive`). |
+| `take --screenshot [--unarchive] [--dry-run] <key...>` | Remove photos from Screenshots & recordings (optional `--unarchive`). |
 | `archive [--allow-no-album] <key...>` | Archive individual photos. |
 | `archive --album NAME [--dry-run] [--limit N]` | Archive an entire album. |
 | `delete <key...>` / `trash` | Move photos to Trash. |

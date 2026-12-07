@@ -2,8 +2,10 @@ import { waitFor } from "./browser.mjs";
 import {
   addItemsToAlbumRpc,
   createAlbumWithItems,
+  listAlbumItems,
   listAlbums,
   metaAll,
+  removeItemsFromAlbumRpc,
 } from "./rpc.mjs";
 import { countSelected } from "./selection.mjs";
 
@@ -355,4 +357,211 @@ export async function archiveSelected(page, log = console.log) {
   }).catch(() => {});
   await page.waitForTimeout(1500);
   return true;
+}
+
+/**
+ * Pure helper: map requested mediaKeys (or direct albumItemKeys) to album-scoped item keys
+ * returned by snAcKc, matching either directly by albumItemKey or via dedupKey from fDcn4b.
+ */
+export function matchAlbumItemsForKeys(albumItems, keys, metaByKey = new Map()) {
+  const byAlbumItemKey = new Map();
+  const byDedupKey = new Map();
+  for (const item of albumItems || []) {
+    if (!item || !item.albumItemKey) continue;
+    byAlbumItemKey.set(item.albumItemKey, item);
+    if (item.dedupKey) {
+      if (!byDedupKey.has(item.dedupKey)) byDedupKey.set(item.dedupKey, []);
+      byDedupKey.get(item.dedupKey).push(item);
+    }
+  }
+
+  const matched = [];
+  const notInAlbum = [];
+  const albumItemKeySet = new Set();
+
+  for (const key of keys || []) {
+    if (!key) continue;
+    const direct = byAlbumItemKey.get(key);
+    if (direct) {
+      matched.push({ key, albumItemKeys: [direct.albumItemKey], matchedBy: "albumItemKey" });
+      albumItemKeySet.add(direct.albumItemKey);
+      continue;
+    }
+    const meta = metaByKey instanceof Map ? metaByKey.get(key) : metaByKey?.[key];
+    const dedup = meta?.dedupKey || null;
+    const hits = dedup ? byDedupKey.get(dedup) || [] : [];
+    if (hits.length > 0) {
+      const hitKeys = hits.map(h => h.albumItemKey);
+      matched.push({ key, albumItemKeys: hitKeys, matchedBy: "dedupKey" });
+      for (const hk of hitKeys) albumItemKeySet.add(hk);
+    } else {
+      notInAlbum.push(key);
+    }
+  }
+
+  return {
+    matched,
+    notInAlbum,
+    albumItemKeys: [...albumItemKeySet],
+  };
+}
+
+/**
+ * Remove mediaKeys (or albumItemKeys) from a Google Photos album via snAcKc + ycV3Nd RPC.
+ * Removing from an album keeps photos intact in the library.
+ */
+export async function removeKeysFromAlbum(
+  page,
+  targetTitle,
+  keys,
+  { albumKey = null, metaByKey = new Map(), batchSize = 50, dryRun = false, log = console.log } = {}
+) {
+  const title = String(targetTitle || "").trim();
+  if (!title && !albumKey) {
+    throw new Error("removeKeysFromAlbum requires targetTitle or albumKey");
+  }
+  const uniqueKeys = [...new Set((keys || []).filter(Boolean))];
+  if (!uniqueKeys.length) {
+    return {
+      albumTitle: title || null,
+      albumKey: albumKey || null,
+      duplicateMatches: 0,
+      requestedCount: 0,
+      matchedKeys: [],
+      notInAlbum: [],
+      albumItemKeys: [],
+      removedCount: 0,
+      batches: 0,
+      failedBatches: [],
+      dryRun: Boolean(dryRun),
+    };
+  }
+
+  let resolvedAlbumKey = albumKey || null;
+  let resolvedTitle = title || null;
+  let duplicateMatches = 0;
+
+  if (!resolvedAlbumKey) {
+    const albums = await listAlbums(page);
+    const { chosen, matches } = pickExistingAlbumByTitle(albums, title);
+    duplicateMatches = matches.length;
+    if (!chosen) {
+      throw new Error(`目标相册不存在: "${title}"`);
+    }
+    if (matches.length > 1) {
+      log(
+        `警告：发现 ${matches.length} 个同名相册 "${title}"，选用照片数最多的一个 (${chosen.key}, ${chosen.count ?? "?"} 张)；如需指定其它同名相册请传 --album-key`
+      );
+    }
+    resolvedAlbumKey = chosen.key;
+    resolvedTitle = chosen.title || title;
+  }
+
+  const albumListing = await listAlbumItems(page, resolvedAlbumKey);
+  if (!resolvedTitle && albumListing.title) {
+    resolvedTitle = albumListing.title;
+  }
+
+  const { matched, notInAlbum, albumItemKeys } = matchAlbumItemsForKeys(
+    albumListing.items,
+    uniqueKeys,
+    metaByKey
+  );
+  const matchedKeys = matched.map(m => m.key);
+
+  if (dryRun || !albumItemKeys.length) {
+    return {
+      albumTitle: resolvedTitle,
+      albumKey: resolvedAlbumKey,
+      duplicateMatches,
+      requestedCount: uniqueKeys.length,
+      matchedKeys,
+      notInAlbum,
+      albumItemKeys,
+      removedCount: 0,
+      batches: 0,
+      failedBatches: [],
+      dryRun: Boolean(dryRun),
+    };
+  }
+
+  const step = Math.max(1, Math.min(100, Number(batchSize) || 50));
+  const batches = [];
+  for (let i = 0; i < albumItemKeys.length; i += step) {
+    batches.push(albumItemKeys.slice(i, i + step));
+  }
+
+  let removedCount = 0;
+  const failedBatches = [];
+  for (let idx = 0; idx < batches.length; idx++) {
+    const batch = batches[idx];
+    let ok = false;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await removeItemsFromAlbumRpc(page, batch);
+        ok = true;
+        removedCount += batch.length;
+        break;
+      } catch (e) {
+        lastErr = String(e.message || e);
+        log(`相册 "${resolvedTitle || resolvedAlbumKey}" 移除批次 ${idx + 1}/${batches.length} 第 ${attempt + 1} 次失败: ${lastErr}`);
+        await page.waitForTimeout(800);
+      }
+    }
+    if (!ok) {
+      failedBatches.push({ batchIndex: idx + 1, albumItemKeys: batch, error: lastErr });
+    }
+  }
+
+  return {
+    albumTitle: resolvedTitle,
+    albumKey: resolvedAlbumKey,
+    duplicateMatches,
+    requestedCount: uniqueKeys.length,
+    matchedKeys,
+    notInAlbum,
+    albumItemKeys,
+    removedCount,
+    batches: batches.length,
+    failedBatches,
+    dryRun: false,
+  };
+}
+
+/**
+ * Verify via fDcn4b that keys are no longer in `albumTitle`.
+ */
+export async function verifyNotInAlbum(
+  page,
+  keys,
+  albumTitle,
+  { concurrency = 5, retries = 3, log = console.log } = {}
+) {
+  const uniqueKeys = [...new Set((keys || []).filter(Boolean))];
+  if (!uniqueKeys.length || !albumTitle) {
+    return { confirmed: uniqueKeys, stillInAlbum: [] };
+  }
+  let remaining = uniqueKeys.slice();
+  const confirmed = new Set();
+
+  for (let attempt = 0; attempt < retries && remaining.length; attempt++) {
+    if (attempt > 0) await page.waitForTimeout(1200);
+    const { byKey } = await metaAll(page, remaining, { concurrency, log });
+    const next = [];
+    for (const k of remaining) {
+      const r = byKey.get(k);
+      if (r && !(r.albums || []).includes(albumTitle)) {
+        confirmed.add(k);
+      } else {
+        next.push(k);
+      }
+    }
+    remaining = next;
+  }
+
+  return {
+    confirmed: uniqueKeys.filter(k => confirmed.has(k)),
+    stillInAlbum: remaining,
+  };
 }

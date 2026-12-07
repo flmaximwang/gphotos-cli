@@ -65,6 +65,7 @@ export async function meta(page, keys, concurrency = 5) {
           );
           return {
             key,
+            dedupKey: typeof d[11] === "string" && d[11] ? d[11] : null,
             name: d[2] || null,
             description: typeof d[1] === "string" ? d[1] : "",
             ts: d[3] || null,
@@ -920,5 +921,22 @@ export async function deleteAlbumRpc(page, albumKey) {
     throw new Error(`删除相册 (${albumKey}) 失败 (nV6Qv): ${res.err}`);
   }
   return { albumKey, ok: true, raw: res.data };
+}
+
+/**
+ * Remove one or more album items from their album via ycV3Nd (PhotosRemoveFromAlbum).
+ * Payload: [albumItemKeys] where each key is the album-scoped item key returned by snAcKc.
+ * Removing from an album keeps the photo intact in the library.
+ */
+export async function removeItemsFromAlbumRpc(page, albumItemKeys) {
+  const keys = [...new Set((albumItemKeys || []).filter(k => typeof k === "string" && k.trim()))];
+  if (!keys.length) {
+    throw new Error("removeItemsFromAlbumRpc requires non-empty albumItemKeys");
+  }
+  const res = await callBatchRpc(page, "ycV3Nd", [keys], { timeoutMs: 14000 });
+  if (!res.ok) {
+    throw new Error(`从相册移除照片失败 (ycV3Nd): ${res.err}`);
+  }
+  return { removedItemKeys: keys, ok: true, raw: res.data };
 }
 

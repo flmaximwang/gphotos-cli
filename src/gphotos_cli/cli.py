@@ -99,6 +99,13 @@ Subcommands:
   put --document|--doc TYPE [--no-archive] [--dry-run] <key...>
   put --screenshot|--screenshots [--no-archive] [--dry-run] <key...>
                                 Native "Add to documents" / "Add to screenshots"
+  take [--album NAME]... [--album-key KEY] [--unarchive] [--dry-run] <key...>
+                                Remove photos from album(s) (keeps photos in
+                                library; optional --unarchive)
+  take --document|--doc [TYPE] [--unarchive] [--dry-run] <key...>
+  take --screenshot|--screenshots [--unarchive] [--dry-run] <key...>
+                                Native "Remove from documents" / "Remove from
+                                screenshots" (optional --unarchive)
   archive [--allow-no-album] <key...>
   archive --album NAME [--dry-run] [--limit N]
                                 Archive photos (default requires managed album)
@@ -585,6 +592,111 @@ def _parse_put(args: Sequence[str], prefix: str) -> dict[str, Any]:
         cfg["albums"] = albums
         if put_opts:
             cfg["extra"] = {"put": put_opts}
+    return cfg
+
+
+def _parse_take(args: Sequence[str], prefix: str = "take") -> dict[str, Any]:
+    cfg: dict[str, Any] = {}
+    albums: list[str] = []
+    album_key: str | None = None
+    doc_kind: str | None = None
+    unarchive = False
+    dry_run = False
+    keys: list[str] = []
+
+    index = 0
+    while index < len(args):
+        token = args[index]
+        eq = _split_eq(token)
+        if token == "--album":
+            albums.append(_need(args, index, token, prefix))
+            index += 2
+        elif eq and eq[0] == "--album":
+            albums.append(eq[1])
+            index += 1
+        elif token == "--album-key":
+            album_key = _need(args, index, token, prefix)
+            index += 2
+        elif eq and eq[0] == "--album-key":
+            album_key = eq[1]
+            index += 1
+        elif token in ("--document", "--doc"):
+            if doc_kind == "screenshot":
+                _err(f"{prefix}: cannot combine --document and --screenshot")
+            doc_kind = "document"
+            # Optional document type argument (tolerated for symmetry with `put --document TYPE`)
+            if (
+                index + 1 < len(args)
+                and not args[index + 1].startswith("-")
+                and not _KEY_RE.match(args[index + 1])
+            ):
+                index += 2
+            else:
+                index += 1
+        elif eq and eq[0] in ("--document", "--doc"):
+            if doc_kind == "screenshot":
+                _err(f"{prefix}: cannot combine --document and --screenshot")
+            doc_kind = "document"
+            index += 1
+        elif token in ("--screenshot", "--screenshots"):
+            if doc_kind == "document":
+                _err(f"{prefix}: cannot combine --document and --screenshot")
+            doc_kind = "screenshot"
+            index += 1
+        elif token == "--unarchive":
+            unarchive = True
+            index += 1
+        elif token == "--dry-run":
+            dry_run = True
+            index += 1
+        elif token.startswith("-") and token != "-":
+            _err(f"{prefix}: unknown option {token}")
+        else:
+            keys.append(token)
+            index += 1
+
+    if not keys:
+        _err(
+            f"usage: gphotos {prefix} [--album NAME]... [--album-key KEY] [--unarchive] [--dry-run] "
+            "<key1> [key2 ...]\n"
+            f"       gphotos {prefix} --document [TYPE] [--unarchive] [--dry-run] "
+            "<key1> [key2 ...]\n"
+            f"       gphotos {prefix} --screenshot [--unarchive] [--dry-run] "
+            "<key1> [key2 ...]"
+        )
+    if doc_kind and (albums or album_key):
+        _err(f"{prefix}: cannot combine --document/--screenshot with --album/--album-key")
+
+    cfg["keys"] = keys
+    if dry_run:
+        cfg["dryRun"] = True
+    if doc_kind:
+        cfg["mode"] = "take_document"
+        cfg["extra"] = {
+            "take": {
+                "kind": doc_kind,
+                "unarchive": unarchive,
+                "dryRun": dry_run,
+            }
+        }
+    else:
+        if not albums and not album_key:
+            _err(
+                f"{prefix}: at least one --album NAME or --album-key KEY is required "
+                "(or use --document/--screenshot)"
+            )
+        cfg["mode"] = "take_keys"
+        if albums:
+            cfg["albums"] = albums
+        take_opts: dict[str, Any] = {
+            "unarchive": unarchive,
+            "dryRun": dry_run,
+        }
+        if albums:
+            take_opts["albums"] = albums
+        if album_key:
+            take_opts["albumKey"] = album_key
+        cfg["extra"] = {"take": take_opts}
     return cfg
 
 
@@ -1164,6 +1276,8 @@ def parse_command(argv: Sequence[str] | None = None) -> Command:
         return _command("rate", delegate="rate", args=args)
     if name in ("put", "apply"):
         return _browser_cmd("put", lambda a: _parse_put(a, name), cmd_name=name)
+    if name == "take":
+        return _browser_cmd("take", lambda a: _parse_take(a, name), cmd_name=name)
     if name == "archive":
         return _browser_cmd("archive", _parse_archive, cmd_name="archive")
     if name in ("delete", "trash"):

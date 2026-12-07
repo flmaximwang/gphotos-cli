@@ -327,6 +327,9 @@ Each item is reported as `backfilled`, `would_backfill`, `skipped_has_gps`, or
 | `gphotos put --album NAME [--album NAME ...] [--no-archive] [--dry-run] <key...>` | Add photos to one or more albums (creating them when missing), verify membership, then archive unless `--no-archive` is given. At least one `--album` is required in this mode. |
 | `gphotos apply ...` | Legacy alias of `put`. |
 | `gphotos put --document TYPE [--no-archive] [--dry-run] <key...>` | Add photos to a native Google Photos document category. |
+| `gphotos take --album NAME [--album NAME ...] [--album-key KEY] [--unarchive] [--dry-run] <key...>` | Reverse `put`: remove photos from one or more albums (via `ycV3Nd` RPC; photos stay in the library), verify removal, and optionally `--unarchive`. |
+| `gphotos take --document [TYPE] [--unarchive] [--dry-run] <key...>` | Remove photos from native Google Photos Documents (optional `--unarchive`). |
+| `gphotos take --screenshot [--unarchive] [--dry-run] <key...>` | Remove photos from **Screenshots & recordings** (optional `--unarchive`). |
 | `gphotos archive [--allow-no-album] <key...>` | Archive photos from the main timeline. By default only photos in a managed album are eligible. |
 | `gphotos archive --album NAME [--dry-run] [--limit N]` | Archive every photo inside an album. |
 | `gphotos delete <key...>` / `gphotos trash <key...>` | Move photos to Google Photos Trash. |

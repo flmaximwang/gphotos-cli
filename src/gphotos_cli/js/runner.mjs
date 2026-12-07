@@ -17,6 +17,7 @@ import {
 
 const DOM_HEAVY_MODES = new Set([
   "put_document",
+  "take_document",
   "edit",
   "upload",
   "archive_album",
@@ -29,6 +30,8 @@ const MODE_REGISTRY = {
   put_keys: { module: "./put.mjs", exportName: "runPutKeys", needsBrowser: true },
   apply_keys: { module: "./put.mjs", exportName: "runPutKeys", needsBrowser: true },
   put_document: { module: "./put.mjs", exportName: "runPutDocument", needsBrowser: true },
+  take_keys: { module: "./take.mjs", exportName: "runTakeKeys", needsBrowser: true },
+  take_document: { module: "./take.mjs", exportName: "runTakeDocument", needsBrowser: true },
   archive_keys: { module: "./archive.mjs", exportName: "runArchiveKeys", needsBrowser: true },
   archive_album: { module: "./archive.mjs", exportName: "runArchiveAlbum", needsBrowser: true },
   trash_keys: { module: "./delete.mjs", exportName: "runTrashKeys", needsBrowser: true },
