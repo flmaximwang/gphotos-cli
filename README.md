@@ -77,7 +77,8 @@ All mutable state lives in one directory:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `--state-dir` / `GPHOTOS_STATE_DIR` | `~/.config/gphotos` | Config, ignore list, trip state, logs, thumbnails |
+| `--state-dir` / `GPHOTOS_STATE_DIR` | `~/.config/gphotos` | Config, ignore list, trip state, sessions, logs, thumbnails |
+| `--space` / `GPHOTOS_SPACE_ID` | *(unset — ephemeral)* | Reuse an open `ego-browser` TaskSpace across commands |
 | `GPHOTOS_MODEL_DIR` | `~/.cache/gphotos/models` | Cached model weights (CLIP backbone + LAION head) |
 | `GPHOTOS_ENV_FILE` | `<state-dir>/.env` | Optional dotenv file for provider credentials |
 | `GPHOTOS_THUMB_DIR` | `<state-dir>/thumbs` | Thumbnail cache used by `rate --keys` |
@@ -89,8 +90,56 @@ Files inside the state directory:
 | `config.json` | Main configuration (legacy alias: `gphotos_lab.config.json`) |
 | `ignored.json` | 60-day ignore list written by `gphotos ignore` (legacy: `gphotos_lab_ignored.json`) |
 | `trip_state.json` | Current trip/stay written by `gphotos trip set` (legacy: `gphotos_trip_state.json`) |
+| `sessions.json` | Active reusable `ego-browser` TaskSpace metadata (TTL + ownership tracking) |
 | `gphotos.log` | Rolling execution log (legacy: `gphotos_lab.log`) |
 | `thumbs/` | Screenshots exported by `gphotos thumbs` |
+
+## Reusable Browser Sessions (`launch` / `close`)
+
+By default (no `--space` and no `GPHOTOS_SPACE_ID`), every browser command runs
+in **ephemeral mode**: it opens a temporary `ego-browser` TaskSpace, runs the
+operation, and closes it automatically via `task.finish({ keep: [] })`.
+
+For multi-step workflows (`scan` -> `thumbs` -> `metadata` -> `edit` -> `put` ->
+`archive`), use **explicit session mode** to reuse a single warm TaskSpace and
+`p1` tab without cold-starting Google Photos on every command:
+
+```bash
+SPACE_ID=$(gphotos launch --id-only)
+trap 'gphotos close --space "$SPACE_ID"' EXIT
+
+export GPHOTOS_SPACE_ID="$SPACE_ID"
+gphotos scan --days 3
+gphotos metadata <key1> <key2>
+gphotos put --album "📌 风景" <key1>
+```
+
+Session management commands:
+
+- `gphotos launch [--name NAME] [--ttl SECONDS] [--id-only]` — create a
+  TaskSpace, pre-warm `https://photos.google.com/` on `p1`, record metadata in
+  `sessions.json`, and print JSON (including `space_id` and `export_hint`).
+- `gphotos --space <id> <cmd> ...` or `gphotos <cmd> --space <id> ...` or
+  `GPHOTOS_SPACE_ID=<id>` — attach to the existing TaskSpace, reuse the warm
+  `photos.google.com` page and `WIZ_global_data` tokens without redundant
+  navigation, and keep the TaskSpace open on exit.
+- `gphotos status [--offline]` — list tracked sessions reconciled against
+  `listTaskSpaces()`, pruning dead entries automatically.
+- `gphotos close [<id>] [--space <id> | --all | --expired]` — close the target
+  TaskSpace(s) via `task.finish({ keep: [] })` and remove their metadata.
+
+Concurrency & resilience:
+- **Per-space locking**: commands targeting different TaskSpaces acquire
+  independent locks (`.gphotos.space-<id>.lock`), so concurrent agents or cron
+  jobs do not collide on the same `p1` tab.
+- **Token refresh & dirty-page recovery**: stale `WIZ_global_data` / HTTP 401
+  responses trigger a single reload of `photos.google.com` and retry; lingering
+  modals are dismissed with `Escape`; `EGO_PAGE_UNRESPONSIVE` is recovered
+  cleanly without poisoning subsequent commands.
+- **Interactive login handoff**: if Google redirects to `accounts.google.com`
+  mid-session, `gphotos` hands off control (`task.handOff()`) instead of closing
+  the space; once you finish signing in, subsequent `--space <id>` commands
+  automatically resume via `takeOverTaskSpace(<id>)`.
 
 Start from [`examples/config.example.json`](examples/config.example.json) and
 copy it to `<state-dir>/config.json`. Everything is optional; the defaults are

@@ -1,7 +1,7 @@
 ---
 name: google-photo
 description: "Organize Google Photos: classify, rate, edit, archive."
-version: 3.0.0
+version: 3.1.0
 author: Hermes Agent
 license: MIT
 platforms: [macos]
@@ -55,7 +55,8 @@ State and configuration:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `--state-dir` / `GPHOTOS_STATE_DIR` | `~/.config/gphotos` | `config.json`, ignore list, trip state, logs, thumbnails |
+| `--state-dir` / `GPHOTOS_STATE_DIR` | `~/.config/gphotos` | `config.json`, ignore list, trip state, `sessions.json`, logs, thumbnails |
+| `--space` / `GPHOTOS_SPACE_ID` | *(unset — ephemeral)* | Reuse an open `ego-browser` TaskSpace across multi-step commands |
 | `GPHOTOS_MODEL_DIR` | `~/.cache/gphotos/models` | CLIP backbone and LAION head cache |
 | `GPHOTOS_ENV_FILE` | `<state-dir>/.env` | Provider endpoint/credentials |
 
@@ -68,13 +69,26 @@ the backend; `gphotos classify --list-models` reports which are configured.
 
 ## Daily workflow
 
+For single one-off commands, omit `--space` (ephemeral mode opens and closes a
+TaskSpace automatically). For multi-step workflows, launch one warm TaskSpace
+and **always** close it in a `trap`/finally block:
+
 ```bash
-gphotos monitor --days 3            # cron-style status check
-gphotos scan --days 7 --limit 200   # read-only timeline scan
+SPACE_ID=$(gphotos launch --id-only)
+trap 'gphotos close --space "$SPACE_ID"' EXIT
+export GPHOTOS_SPACE_ID="$SPACE_ID"
+
+gphotos scan --days 7 --limit 200   # read-only timeline scan (reuses warm p1)
 gphotos thumbs --limit 30 <key> ... # materialize thumbnails for local models
 gphotos classify --classes theme --classes document_type \
                  --rate stars --classifier jev --rater laion <key> ...
+# ... apply put / edit / archive with the same GPHOTOS_SPACE_ID ...
 ```
+
+If Google redirects to `accounts.google.com` mid-session, `gphotos` hands off
+control (`task.handOff()`) without closing the space; once the user finishes
+signing in, subsequent commands with `--space <id>` resume automatically via
+`takeOverTaskSpace(<id>)`.
 
 `scan`, `metadata`, and `classify` are read-only. They return JSON and print it
 to stdout; mutations happen only through `put`, `archive`, `edit`, and `delete`.
@@ -85,6 +99,9 @@ to stdout; mutations happen only through `put`, `archive`, `edit`, and `delete`.
 
 | Command | Purpose |
 | --- | --- |
+| `launch [--name NAME] [--ttl SEC] [--id-only]` | Create and warm a reusable `ego-browser` TaskSpace on `photos.google.com` (`p1`). |
+| `close [ID] [--space ID \| --all \| --expired]` | Finish and close TaskSpace session(s) cleanly (`task.finish({ keep: [] })`). |
+| `status [--offline]` | List tracked TaskSpace sessions (reconciled with `listTaskSpaces()` unless `--offline`). |
 | `monitor [--days N] [--limit N]` | Report what needs attention. Exits 0 with a `STATUS:` line. |
 | `scan [--days N] [--limit N]` | Scan the main timeline with trip/theme/rating context. |
 | `metadata <key...>` | Per-photo metadata; aliases `meta`, `info`. `--with-download-info` / `--no-download-info` control the extra fetch (default on for ≤15 keys). |
