@@ -18,7 +18,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { loadFeed, scanFeed, waitFor } from "./lib/browser.mjs";
+import { ensureRpcReady, loadFeed, scanFeed, waitFor } from "./lib/browser.mjs";
 import { downloadOriginal, metaAll } from "./lib/rpc.mjs";
 import { labelDate } from "./lib/config.mjs";
 import { planLocationBackfill } from "./lib/trip.mjs";
@@ -1922,7 +1922,7 @@ export async function runEdit({ page, config, log }) {
   // Plan automatic location backfill up-front (one metadata pass + one feed harvest).
   let autoPlan = null;
   if (autoLocationMode) {
-    await loadFeed(page, log);
+    await ensureRpcReady(page, { log });
     log(`auto-location: 读取 ${keys.length} 张照片的元数据…`);
     const targetRpc = await metaAll(page, keys, { concurrency: config.concurrency, log });
     const targets = keys.map(k => ({ key: k, ...(targetRpc.byKey.get(k) || {}) }));

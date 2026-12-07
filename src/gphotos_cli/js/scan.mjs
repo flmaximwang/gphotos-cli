@@ -7,7 +7,7 @@ import {
   labelDate,
   parseRatingFromAlbum,
 } from "./lib/config.mjs";
-import { loadFeed, scanFeed, waitFor } from "./lib/browser.mjs";
+import { ensureRpcReady, loadFeed, scanFeed, waitFor } from "./lib/browser.mjs";
 import { getDownloadInfo, listAlbums, metaAll } from "./lib/rpc.mjs";
 import {
   extractPhotoLocation,
@@ -247,7 +247,7 @@ export async function runMetadata({ page, config, log }) {
       ? Boolean(metaOpts.withDownloadInfo)
       : keys.length <= 15;
 
-  await loadFeed(page);
+  await ensureRpcReady(page, { log });
   const { byKey, failed } = await metaAll(page, keys, {
     concurrency: config.concurrency,
     log,

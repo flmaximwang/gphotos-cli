@@ -1,4 +1,80 @@
 import { labelDate } from "./config.mjs";
+import { AuthHandoffError, handleAuthHandoff } from "./session.mjs";
+
+export const PHOTOS_HOME_URL = "https://photos.google.com/";
+
+export function isPhotosOrigin(url) {
+  return /^https:\/\/photos\.google\.com(\/|$)/i.test(String(url || ""));
+}
+
+export function isPhotosFeedUrl(url) {
+  return /^https:\/\/photos\.google\.com\/?(\?.*|#.*)?$/i.test(String(url || ""));
+}
+
+export function isGoogleLoginUrl(url) {
+  return /accounts\.google\.com/i.test(String(url || ""));
+}
+
+export function isUnresponsiveError(err) {
+  if (!err) return false;
+  const code = String(err.code || "");
+  const msg = String(err.message || err);
+  return (
+    code === "EGO_PAGE_UNRESPONSIVE" ||
+    code === "EGO_PAGE_EVALUATION_TIMED_OUT" ||
+    /EGO_PAGE_UNRESPONSIVE|EGO_PAGE_EVALUATION_TIMED_OUT/i.test(msg)
+  );
+}
+
+export async function getPageUrl(page) {
+  if (!page || typeof page.url !== "function") return "";
+  try {
+    return String((await page.url()) || "");
+  } catch {
+    return "";
+  }
+}
+
+export async function dismissOverlays(page) {
+  if (!page) return;
+  try {
+    if (page.keyboard && typeof page.keyboard.press === "function") {
+      await page.keyboard.press("Escape");
+    } else if (typeof page.press === "function") {
+      await page.press("body", "Escape");
+    }
+  } catch {
+    // Best-effort modal dismissal must never break commands
+  }
+}
+
+export async function hasWizTokens(page) {
+  try {
+    return Boolean(
+      await page.evaluate(() => {
+        const g = window.WIZ_global_data || {};
+        return Boolean(g.SNlM0e && g.FdrFJe && g.cfb2h);
+      })
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function gotoWithRecovery(
+  page,
+  url,
+  { waitUntil = "domcontentloaded", timeout = 60000, log = () => {} } = {}
+) {
+  try {
+    return await page.goto(url, { waitUntil, timeout });
+  } catch (err) {
+    if (!isUnresponsiveError(err)) throw err;
+    log(`page unresponsive during goto(${url}); retrying cleanly once…`);
+    await dismissOverlays(page);
+    return await page.goto(url, { waitUntil, timeout });
+  }
+}
 
 export async function waitFor(
   page,
@@ -14,26 +90,108 @@ export async function waitFor(
   throw new Error(`timeout waiting for ${desc} (${timeoutMs}ms)`);
 }
 
-export async function loadFeed(page) {
-  await page.goto("https://photos.google.com/", {
+async function raiseLoginRequired(sessionCtx, log) {
+  if (sessionCtx && !sessionCtx.ephemeral) {
+    const handoff = await handleAuthHandoff({ ...sessionCtx, log });
+    throw new AuthHandoffError(
+      handoff.handedOff
+        ? `Google 账号需要重新登录或 2FA 验证（已将 TaskSpace ${handoff.spaceId} 交由用户操作；完成后继续使用 --space ${handoff.spaceId} 即可自动接管）`
+        : "Google 账号未登录（已跳转至登录页）",
+      { spaceId: handoff.spaceId, handedOff: handoff.handedOff }
+    );
+  }
+  throw new Error("Google 账号未登录（已跳转至登录页）");
+}
+
+export async function ensurePhotosPage(
+  page,
+  {
+    requireFeed = false,
+    forceReload = false,
+    sessionCtx = null,
+    log = () => {},
+  } = {}
+) {
+  const ctx = sessionCtx || page?._gphotosSession || null;
+  const currentUrl = await getPageUrl(page);
+
+  if (isGoogleLoginUrl(currentUrl)) {
+    await raiseLoginRequired(ctx, log);
+  }
+
+  if (!forceReload && isPhotosOrigin(currentUrl)) {
+    await dismissOverlays(page);
+    if (!requireFeed) {
+      if (await hasWizTokens(page)) {
+        return { reused: true, url: currentUrl };
+      }
+    } else if (isPhotosFeedUrl(currentUrl)) {
+      try {
+        const ready = await page.evaluate(() => {
+          const g = window.WIZ_global_data || {};
+          return {
+            url: location.href,
+            hasWiz: Boolean(g.SNlM0e && g.FdrFJe && g.cfb2h),
+            photos: document.querySelectorAll('a[href*="/photo/"]').length,
+            checkboxes: document.querySelectorAll('[role="checkbox"]').length,
+          };
+        });
+        if (isGoogleLoginUrl(ready.url)) {
+          await raiseLoginRequired(ctx, log);
+        }
+        if (ready.hasWiz && ready.photos > 0 && ready.checkboxes > 0) {
+          await scrollGrid(page, -1e9).catch(() => {});
+          return { reused: true, url: ready.url };
+        }
+      } catch (err) {
+        if (err instanceof AuthHandoffError) throw err;
+        if (!isUnresponsiveError(err)) {
+          log(`warm feed check failed, reloading: ${err.message || err}`);
+        }
+      }
+    }
+  }
+
+  await gotoWithRecovery(page, PHOTOS_HOME_URL, {
     waitUntil: "domcontentloaded",
     timeout: 60000,
+    log,
   });
+
   await waitFor(
     page,
     async () => {
-      const info = await page.evaluate(() => ({
-        url: location.href,
-        photos: document.querySelectorAll('a[href*="/photo/"]').length,
-        checkboxes: document.querySelectorAll('[role="checkbox"]').length,
-      }));
-      if (/accounts\.google\.com/i.test(info.url)) {
-        throw new Error("Google 账号未登录（已跳转至登录页）");
+      const info = await page.evaluate(() => {
+        const g = window.WIZ_global_data || {};
+        return {
+          url: location.href,
+          hasWiz: Boolean(g.SNlM0e && g.FdrFJe && g.cfb2h),
+          photos: document.querySelectorAll('a[href*="/photo/"]').length,
+          checkboxes: document.querySelectorAll('[role="checkbox"]').length,
+        };
+      });
+      if (isGoogleLoginUrl(info.url)) {
+        await raiseLoginRequired(ctx, log);
       }
-      return info.photos > 0 && info.checkboxes > 0;
+      if (requireFeed) {
+        return info.photos > 0 && info.checkboxes > 0;
+      }
+      return info.hasWiz || (info.photos > 0 && info.checkboxes > 0);
     },
-    { timeoutMs: 25000, intervalMs: 500, desc: "photos feed render" }
+    { timeoutMs: 25000, intervalMs: 500, desc: requireFeed ? "photos feed render" : "photos rpc ready" }
   );
+
+  return { reused: false, url: (await getPageUrl(page)) || PHOTOS_HOME_URL };
+}
+
+export async function ensureRpcReady(page, opts = {}) {
+  const options = typeof opts === "function" ? { log: opts } : opts || {};
+  return await ensurePhotosPage(page, { requireFeed: false, ...options });
+}
+
+export async function loadFeed(page, opts = {}) {
+  const options = typeof opts === "function" ? { log: opts } : opts || {};
+  return await ensurePhotosPage(page, { requireFeed: true, ...options });
 }
 
 export async function collectTiles(page) {
@@ -121,12 +279,14 @@ export async function scanFeed(page, cutoff, { maxScan = 400 } = {}) {
 
 // 相册链接：/album/<id>（旧版 /share/<id> 共享相册不处理）
 export async function openAlbumByName(page, name, log = console.log) {
-  await page.goto("https://photos.google.com/albums", {
+  await dismissOverlays(page);
+  await gotoWithRecovery(page, "https://photos.google.com/albums", {
     waitUntil: "domcontentloaded",
     timeout: 60000,
+    log,
   });
-  if (/accounts\.google\.com/i.test(page.url())) {
-    throw new Error("Google 账号未登录");
+  if (isGoogleLoginUrl(await getPageUrl(page))) {
+    await raiseLoginRequired(page?._gphotosSession || null, log);
   }
   await waitFor(
     page,

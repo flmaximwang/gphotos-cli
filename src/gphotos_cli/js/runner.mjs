@@ -1,4 +1,26 @@
 import { DEFAULT_STATE_DIR, loadConfig } from "./lib/config.mjs";
+import {
+  PHOTOS_HOME_URL,
+  dismissOverlays,
+  ensurePhotosPage,
+  getPageUrl,
+  gotoWithRecovery,
+  isUnresponsiveError,
+} from "./lib/browser.mjs";
+import {
+  attachOrCreateTask,
+  closeSession,
+  launchSession,
+  recordSession,
+  statusSessions,
+} from "./lib/session.mjs";
+
+const DOM_HEAVY_MODES = new Set([
+  "put_document",
+  "edit",
+  "upload",
+  "archive_album",
+]);
 
 const MODE_REGISTRY = {
   scan: { module: "./scan.mjs", exportName: "runScan", needsBrowser: true },
@@ -18,10 +40,78 @@ const MODE_REGISTRY = {
   trip_state: { module: "./scan.mjs", exportName: "runTripState", needsBrowser: false },
 };
 
-export async function run(runCfg = {}, { taskSpace, stateDir = DEFAULT_STATE_DIR } = {}) {
+export async function run(
+  runCfg = {},
+  {
+    taskSpace,
+    listTaskSpaces,
+    takeOverTaskSpace,
+    claimTaskSpace,
+    stateDir = DEFAULT_STATE_DIR,
+  } = {}
+) {
   const log = (...a) => console.log(...a);
   const { config, ignoredKeys, paths } = loadConfig(runCfg, stateDir);
-  log("CONFIG " + JSON.stringify({ ...config, ignoredCount: ignoredKeys.size }));
+  const spaceId = runCfg.spaceId ?? runCfg.space_id ?? null;
+
+  // Session lifecycle modes
+  if (config.mode === "launch") {
+    const launchOpts = config.extra?.launch || {};
+    const result = await launchSession({
+      stateDir: paths.stateDir,
+      name: launchOpts.name || null,
+      ttlSec: launchOpts.ttlSec,
+      taskSpace,
+      listTaskSpaces,
+      warmFn: async (page, sessionCtx) => {
+        page._gphotosSession = sessionCtx;
+        await ensurePhotosPage(page, {
+          requireFeed: true,
+          forceReload: true,
+          sessionCtx,
+          log,
+        });
+      },
+      log,
+    });
+    log("RESULT_JSON " + JSON.stringify(result));
+    return result;
+  }
+
+  if (config.mode === "close") {
+    const closeOpts = config.extra?.close || {};
+    const result = await closeSession({
+      stateDir: paths.stateDir,
+      spaceId: closeOpts.spaceId ?? spaceId,
+      closeAll: Boolean(closeOpts.all),
+      closeExpired: Boolean(closeOpts.expired),
+      taskSpace,
+      listTaskSpaces,
+      takeOverTaskSpace,
+      claimTaskSpace,
+      log,
+    });
+    log("RESULT_JSON " + JSON.stringify(result));
+    return result;
+  }
+
+  if (config.mode === "session_status") {
+    const result = await statusSessions({
+      stateDir: paths.stateDir,
+      listTaskSpaces,
+    });
+    log("RESULT_JSON " + JSON.stringify(result));
+    return result;
+  }
+
+  log(
+    "CONFIG " +
+      JSON.stringify({
+        ...config,
+        spaceId: spaceId ?? null,
+        ignoredCount: ignoredKeys.size,
+      })
+  );
 
   const entry = MODE_REGISTRY[config.mode];
   if (!entry) {
@@ -44,14 +134,54 @@ export async function run(runCfg = {}, { taskSpace, stateDir = DEFAULT_STATE_DIR
     throw new Error("taskSpace is required for browser modes (run via ego-browser nodejs)");
   }
 
-  const runTag = `${process.pid}-${Date.now().toString(36).slice(-4)}-${Math.random().toString(36).slice(2, 6)}`;
-  const task = await taskSpace(`Google 相册 (${config.mode}#${runTag})`);
-  const page = task.page("p1");
+  const session = await attachOrCreateTask({
+    spaceId,
+    mode: config.mode,
+    stateDir: paths.stateDir,
+    taskSpace,
+    listTaskSpaces,
+    takeOverTaskSpace,
+    claimTaskSpace,
+    log,
+  });
+
+  const { task, page, ephemeral } = session;
+  page._gphotosSession = {
+    task,
+    spaceId: session.spaceId,
+    stateDir: paths.stateDir,
+    ephemeral,
+  };
+
   try {
-    const result = await handler({ page, config, ignoredKeys, paths, log });
+    if (!ephemeral && DOM_HEAVY_MODES.has(config.mode)) {
+      await dismissOverlays(page);
+    }
+    const result = await handler({ page, task, session, config, ignoredKeys, paths, log });
+    if (!ephemeral && session.spaceId != null) {
+      const currentUrl = await getPageUrl(page);
+      recordSession(paths.stateDir, {
+        space_id: session.spaceId,
+        url: currentUrl || null,
+        ownership: task.ownership || "agent",
+        page: page.label || "p1",
+        last_used_at: new Date().toISOString(),
+      });
+    }
     log("RESULT_JSON " + JSON.stringify(result));
     return result;
+  } catch (err) {
+    if (!ephemeral && isUnresponsiveError(err)) {
+      log(
+        `session ${session.spaceId}: recovering page from ${err.code || "EGO_PAGE_UNRESPONSIVE"}…`
+      );
+      await dismissOverlays(page);
+      await gotoWithRecovery(page, PHOTOS_HOME_URL, { log }).catch(() => {});
+    }
+    throw err;
   } finally {
-    await task.finish({ keep: [] }).catch(e => log("task.finish error: " + (e.message || e)));
+    if (ephemeral) {
+      await task.finish({ keep: [] }).catch(e => log("task.finish error: " + (e.message || e)));
+    }
   }
 }

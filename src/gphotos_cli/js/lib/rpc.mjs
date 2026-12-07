@@ -2,7 +2,13 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { ensureRpcReady } from "./browser.mjs";
 import { normalizeFilenameForBuffer } from "./exif.mjs";
+
+function isTokenOrAuthError(errMsg) {
+  const s = String(errMsg || "");
+  return /missing WIZ_global_data tokens|http (400|401|403)\b/i.test(s);
+}
 
 export async function meta(page, keys, concurrency = 5) {
   if (!keys.length) return [];
@@ -103,8 +109,10 @@ export async function metaAll(
 ) {
   const byKey = new Map();
   const pending = [...keys];
+  let refreshed = false;
   for (let attempt = 0; attempt <= retries && pending.length; attempt++) {
     const still = [];
+    let sawAuthError = false;
     for (let i = 0; i < pending.length; i += chunkSize) {
       const chunk = pending.slice(i, i + chunkSize);
       let rows;
@@ -116,12 +124,22 @@ export async function metaAll(
         continue;
       }
       for (const r of rows) {
-        if (r.err) still.push(r.key);
-        else byKey.set(r.key, r);
+        if (r.err) {
+          if (isTokenOrAuthError(r.err)) sawAuthError = true;
+          still.push(r.key);
+        } else {
+          byKey.set(r.key, r);
+        }
       }
     }
     pending.length = 0;
     pending.push(...still);
+    if (pending.length && sawAuthError && !refreshed) {
+      refreshed = true;
+      log("metaAll: WIZ token/auth error detected, reloading photos.google.com once…");
+      await ensureRpcReady(page, { forceReload: true, log });
+      continue;
+    }
     if (pending.length) await page.waitForTimeout(800);
   }
   return { byKey, failed: pending };
