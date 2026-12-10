@@ -1,11 +1,23 @@
 import { labelDate } from "./config.mjs";
-import { collectTiles, loadFeed, scrollGrid } from "./browser.mjs";
+import {
+  clearSelection,
+  collectTiles,
+  countSelected,
+  getSelectedKeys,
+  loadFeed,
+  scrollGrid,
+} from "./browser.mjs";
+
+export { clearSelection, countSelected, getSelectedKeys };
 
 export async function selectAllByKeys(
   page,
   keys,
-  { stopBeforeTs = null, maxPasses = 200, maxSelect = Infinity } = {}
+  { stopBeforeTs = null, maxPasses = 200, maxSelect = Infinity, keepExisting = false } = {}
 ) {
+  if (!keepExisting) {
+    await clearSelection(page);
+  }
   const remaining = new Set(keys);
   const selectedNow = new Set();
   await scrollGrid(page, -1e9);
@@ -84,19 +96,32 @@ export async function selectAllByKeys(
   return [...selectedNow];
 }
 
-export async function countSelected(page) {
-  return await page.evaluate(
-    () =>
-      [...document.querySelectorAll('[role="checkbox"]')].filter(
-        e => e.getAttribute("aria-checked") === "true"
-      ).length
-  );
-}
-
-// 选中态在滚动/重渲染后可能丢失：确认还有选中，必要时重新勾选
+// 选中态在滚动/重渲染后可能丢失，或残留非目标勾选：校验后必要时清空并重新勾选
 export async function ensureSelected(page, keys, log = console.log) {
-  const n = await countSelected(page);
-  if (n > 0) return n;
+  const want = new Set(keys || []);
+  const info = await getSelectedKeys(page);
+  if (info && typeof info.totalChecked === "number") {
+    const strayKeys = (info.selectedKeys || []).filter(k => !want.has(k));
+    const matchedKeys = (info.selectedKeys || []).filter(k => want.has(k));
+    const hasVisibleTiles = (info.visibleKeys || []).length > 0;
+    if (strayKeys.length > 0) {
+      log(`检测到 ${strayKeys.length} 个非目标残留选中项，清空后重新勾选目标照片`);
+      await clearSelection(page);
+      const again = await selectAllByKeys(page, keys, { keepExisting: true });
+      log(`重新勾选 ${again.length}/${keys.length}`);
+      return again.length;
+    }
+    if (info.totalChecked > 0 && (matchedKeys.length > 0 || !hasVisibleTiles)) {
+      return info.totalChecked;
+    }
+    if (info.totalChecked > 0 && hasVisibleTiles && matchedKeys.length === 0) {
+      log("当前页面已勾选照片均不在目标列表中，清空后重新勾选");
+      await clearSelection(page);
+    }
+  } else {
+    const n = await countSelected(page);
+    if (n > 0) return n;
+  }
   log("选中态丢失，重新勾选");
   const again = await selectAllByKeys(page, keys);
   log(`重新勾选 ${again.length}/${keys.length}`);

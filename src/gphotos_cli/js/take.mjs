@@ -1,5 +1,12 @@
 import { distanceToAnchor } from "./lib/config.mjs";
-import { ensureRpcReady, gotoWithRecovery, waitFor } from "./lib/browser.mjs";
+import {
+  detectPhotoPageState,
+  ensureRpcReady,
+  gotoWithRecovery,
+  handleLoginRedirect,
+  waitFor,
+} from "./lib/browser.mjs";
+import { AuthHandoffError } from "./lib/session.mjs";
 import { metaAll } from "./lib/rpc.mjs";
 import { removeKeysFromAlbum, verifyNotInAlbum } from "./lib/album.mjs";
 import { SCREENSHOTS_TYPE } from "./put.mjs";
@@ -13,23 +20,8 @@ async function openPhotoDetail(page, key, log = console.log) {
   await waitFor(
     page,
     async () => {
-      const st = await page.evaluate(() => {
-        if (/accounts\.google\.com/i.test(location.href)) return "LOGIN";
-        if (/404|can't find|找不到/i.test(document.title || "")) return "NOT_FOUND";
-        const more = [...document.querySelectorAll('button, [role="button"]')].find(el => {
-          const r = el.getBoundingClientRect();
-          const lbl = (el.getAttribute("aria-label") || el.getAttribute("data-tooltip") || "").trim();
-          return (
-            r.width > 0 &&
-            r.height > 0 &&
-            r.top >= 0 &&
-            r.top < 120 &&
-            /^more options$|^更多选项$/i.test(lbl)
-          );
-        });
-        return more ? "READY" : null;
-      });
-      if (st === "LOGIN") throw new Error("Google 账号未登录（已跳转至登录页）");
+      const st = await detectPhotoPageState(page, { requireMoreOptions: true });
+      if (st === "LOGIN") await handleLoginRedirect(page, log);
       if (st === "NOT_FOUND") throw new Error(`照片不存在或无权访问: ${key}`);
       return st === "READY";
     },
@@ -370,6 +362,7 @@ export async function runTakeDocument({ page, config, log }) {
       });
       results.push(r);
     } catch (e) {
+      if (e instanceof AuthHandoffError || e?.name === "AuthHandoffError") throw e;
       const errMsg = String(e?.message || e);
       log(`移出原生集合失败 (${key}): ${errMsg}`);
       results.push({

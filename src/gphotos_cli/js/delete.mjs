@@ -208,6 +208,20 @@ export async function runTrashKeys({ page, config, log }) {
   await loadFeed(page);
 
   const { byKey } = await metaAll(page, keys, { concurrency: config.concurrency, log });
+  if (config.dryRun) {
+    log("dry-run：只预览不移入回收站");
+    return {
+      mode: "trash_keys",
+      dryRun: true,
+      requested: keys.length,
+      selected: 0,
+      clickedBtn: null,
+      dialogs: [],
+      trashed: null,
+      items: keys.map(k => ({ key: k, name: byKey.get(k)?.name || null })),
+    };
+  }
+
   const selected = await selectAllByKeys(page, keys);
   log(`trash_keys 已选中 ${selected.length}/${keys.length}`);
   if (!selected.length) {

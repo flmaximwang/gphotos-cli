@@ -18,6 +18,20 @@ export async function runArchiveKeys({ page, config, log }) {
   const inAlbumConfirmed = config.allowNoAlbum ? keys.slice() : inManagedAlbum;
   const skippedNotInAlbum = config.allowNoAlbum ? [] : notInAlbum;
 
+  if (config.dryRun) {
+    log("dry-run：只预览不归档");
+    return {
+      mode: "archive_keys",
+      dryRun: true,
+      allowNoAlbum: config.allowNoAlbum,
+      requested: keys.length,
+      inAlbumConfirmed,
+      notInManagedAlbum: notInAlbum,
+      skippedNotInAlbum,
+      archived: null,
+    };
+  }
+
   let archived = null;
   if (inAlbumConfirmed.length > 0) {
     const selected = await selectAllByKeys(page, inAlbumConfirmed);

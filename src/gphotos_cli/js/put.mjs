@@ -1,10 +1,18 @@
 import { distanceToAnchor } from "./lib/config.mjs";
-import { loadFeed, waitFor } from "./lib/browser.mjs";
-import { metaAll } from "./lib/rpc.mjs";
+import {
+  detectPhotoPageState,
+  gotoWithRecovery,
+  handleLoginRedirect,
+  loadFeed,
+  waitFor,
+} from "./lib/browser.mjs";
+import { listAlbums, metaAll } from "./lib/rpc.mjs";
+import { AuthHandoffError } from "./lib/session.mjs";
 import { ensureSelected, selectAllByKeys, verifyGone } from "./lib/selection.mjs";
 import {
   archiveSelected,
   ensureAlbumAndAddKeys,
+  pickExistingAlbumByTitle,
   verifyInAlbum,
 } from "./lib/album.mjs";
 
@@ -120,6 +128,7 @@ export async function runPutKeys({ page, config, log }) {
   if (!keys.length) throw new Error("put_keys requires non-empty keys");
   const putOpts = config.extra?.put || config.extra?.apply || {};
   const skipArchive = Boolean(putOpts.noArchive);
+  const dryRun = Boolean(config.dryRun || putOpts.dryRun);
   const targetAlbums =
     Array.isArray(config.targetAlbums) && config.targetAlbums.length
       ? [...new Set(config.targetAlbums.filter(Boolean))]
@@ -129,10 +138,61 @@ export async function runPutKeys({ page, config, log }) {
 
   log(
     `目标相册 (${targetAlbums.length}): ${targetAlbums.join(", ")}${
-      skipArchive ? "（--no-archive：仅入册不归档）" : ""
-    }`
+      dryRun ? " [DRY-RUN]" : ""
+    }${skipArchive ? "（--no-archive：仅入册不归档）" : ""}`
   );
   const { byKey } = await metaAll(page, keys, { concurrency: config.concurrency, log });
+
+  if (dryRun) {
+    const existingAlbums = await listAlbums(page).catch(() => []);
+    const albumResults = targetAlbums.map(target => {
+      const alreadyIn = keys.filter(k => (byKey.get(k)?.albums || []).includes(target));
+      const needAdd = keys.filter(k => !alreadyIn.includes(k));
+      const { chosen, matches } = pickExistingAlbumByTitle(existingAlbums, target);
+      return {
+        album: target,
+        albumKey: chosen?.key || null,
+        albumExists: Boolean(chosen),
+        albumCreated: false,
+        wouldCreateAlbum: !chosen && needAdd.length > 0,
+        duplicateMatches: matches.length,
+        alreadyInAlbum: alreadyIn,
+        wouldAdd: needAdd,
+        selectedForAdd: 0,
+        addedTo: null,
+        confirmedAdded: [],
+        failedToAdd: [],
+      };
+    });
+    const first = albumResults[0];
+    return {
+      mode: "put_keys",
+      dryRun: true,
+      album: first.album,
+      albums: targetAlbums,
+      albumKey: first.albumKey,
+      albumCreated: false,
+      duplicateMatches: first.duplicateMatches,
+      requested: keys.length,
+      alreadyInAlbum: first.alreadyInAlbum,
+      selectedForAdd: 0,
+      addedTo: null,
+      confirmedAdded: [],
+      failedToAdd: [],
+      albumResults,
+      skippedArchive: skipArchive,
+      archived: null,
+      details: keys.map(k => {
+        const r = byKey.get(k) || {};
+        return {
+          key: k,
+          name: r.name || null,
+          when: r.ts ? new Date(r.ts).toISOString() : null,
+          dist: r.lat != null ? distanceToAnchor(config.anchor, r.lat, r.lng) : null,
+        };
+      }),
+    };
+  }
 
   const albumResults = [];
   for (const target of targetAlbums) {
@@ -226,31 +286,17 @@ export async function runPutKeys({ page, config, log }) {
   };
 }
 
-async function openPhotoDetailForDoc(page, key) {
-  await page.goto(`https://photos.google.com/photo/${encodeURIComponent(key)}`, {
-    waitUntil: "domcontentloaded",
-    timeout: 30000,
-  });
+async function openPhotoDetailForDoc(page, key, log = console.log) {
+  await gotoWithRecovery(
+    page,
+    `https://photos.google.com/photo/${encodeURIComponent(key)}`,
+    { waitUntil: "domcontentloaded", timeout: 30000, log }
+  );
   await waitFor(
     page,
     async () => {
-      const st = await page.evaluate(() => {
-        if (/accounts\.google\.com/i.test(location.href)) return "LOGIN";
-        if (/404|can't find|找不到/i.test(document.title || "")) return "NOT_FOUND";
-        const more = [...document.querySelectorAll('button, [role="button"]')].find(el => {
-          const r = el.getBoundingClientRect();
-          const lbl = (el.getAttribute("aria-label") || el.getAttribute("data-tooltip") || "").trim();
-          return (
-            r.width > 0 &&
-            r.height > 0 &&
-            r.top >= 0 &&
-            r.top < 120 &&
-            /^more options$|^更多选项$/i.test(lbl)
-          );
-        });
-        return more ? "READY" : null;
-      });
-      if (st === "LOGIN") throw new Error("Google 账号未登录（已跳转至登录页）");
+      const st = await detectPhotoPageState(page, { requireMoreOptions: true });
+      if (st === "LOGIN") await handleLoginRedirect(page, log);
       if (st === "NOT_FOUND") throw new Error(`照片不存在或无权访问: ${key}`);
       return st === "READY";
     },
@@ -356,7 +402,7 @@ async function archiveSinglePhotoOnPage(page, key, log) {
 }
 
 async function putOnePhotoToDocument(page, key, documentType, { skipArchive, dryRun, log }) {
-  await openPhotoDetailForDoc(page, key);
+  await openPhotoDetailForDoc(page, key, log);
   const items = await openTopBarMoreMenu(page);
 
   let addedToDocument = false;
@@ -523,6 +569,7 @@ export async function runPutDocument({ page, config, log }) {
       });
       results.push(r);
     } catch (e) {
+      if (e instanceof AuthHandoffError || e?.name === "AuthHandoffError") throw e;
       const errMsg = String(e?.message || e);
       log(`Documents 处理失败 (${key}): ${errMsg}`);
       results.push({

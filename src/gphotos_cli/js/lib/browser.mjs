@@ -35,16 +35,273 @@ export async function getPageUrl(page) {
   }
 }
 
-export async function dismissOverlays(page) {
-  if (!page) return;
-  try {
+export async function dismissOverlays(page, { maxRounds = 3 } = {}) {
+  if (!page) return { hadOverlay: false, remainingOverlay: false };
+  const pressEscape = async () => {
     if (page.keyboard && typeof page.keyboard.press === "function") {
       await page.keyboard.press("Escape");
     } else if (typeof page.press === "function") {
       await page.press("body", "Escape");
     }
+  };
+  const inspectOverlays = async () => {
+    if (typeof page.evaluate !== "function") return null;
+    try {
+      return await page.evaluate(() => {
+        if (typeof document === "undefined") return null;
+        const isVis = el => {
+          const r =
+            typeof el.getBoundingClientRect === "function"
+              ? el.getBoundingClientRect()
+              : { width: 1, height: 1 };
+          return r.width > 0 && r.height > 0;
+        };
+        const dialogs = [
+          ...document.querySelectorAll('[role="dialog"], [role="alertdialog"]'),
+        ].filter(isVis);
+        const menus = [...document.querySelectorAll('[role="menu"], [role="listbox"]')].filter(
+          isVis
+        );
+        return {
+          hasOverlay: dialogs.length > 0 || menus.length > 0,
+          dialogCount: dialogs.length,
+          menuCount: menus.length,
+        };
+      });
+    } catch {
+      return null;
+    }
+  };
+
+  try {
+    let state = await inspectOverlays();
+    // Minimal page mock (no real DOM): preserve single best-effort Escape press
+    if (state == null) {
+      await pressEscape();
+      return { hadOverlay: false, remainingOverlay: false, fallbackPressed: true };
+    }
+    if (!state.hasOverlay) {
+      return { hadOverlay: false, remainingOverlay: false };
+    }
+
+    for (let round = 0; round < maxRounds && state?.hasOverlay; round++) {
+      await pressEscape();
+      if (typeof page.waitForTimeout === "function") {
+        await page.waitForTimeout(200);
+      }
+      state = await inspectOverlays();
+      if (!state || !state.hasOverlay) {
+        return { hadOverlay: true, remainingOverlay: false };
+      }
+
+      // Click explicit non-destructive dismiss buttons inside open dialogs
+      await page
+        .evaluate(() => {
+          const isVis = el => {
+            const r =
+              typeof el.getBoundingClientRect === "function"
+                ? el.getBoundingClientRect()
+                : { width: 1, height: 1 };
+            return r.width > 0 && r.height > 0;
+          };
+          const dlgs = [
+            ...document.querySelectorAll('[role="dialog"], [role="alertdialog"]'),
+          ].filter(isVis);
+          let clicked = false;
+          for (const dlg of dlgs) {
+            const btns = [...dlg.querySelectorAll('button, [role="button"]')].filter(isVis);
+            const safeBtn = btns.find(b => {
+              const candidates = [
+                b.innerText || "",
+                b.getAttribute("aria-label") || "",
+                b.getAttribute("title") || "",
+              ]
+                .map(x => x.replace(/\s+/g, " ").trim())
+                .filter(Boolean);
+              if (
+                candidates.some(c =>
+                  /delete|trash|remove|confirm|确定|删除|移到回收站|移至回收站/i.test(c)
+                )
+              ) {
+                return false;
+              }
+              return candidates.some(c =>
+                /^(cancel|close|got it|no|dismiss|back|取消|关闭|知道了|返回|暂不|以后再说)$/i.test(
+                  c
+                )
+              );
+            });
+            if (safeBtn) {
+              safeBtn.click();
+              clicked = true;
+            }
+          }
+          if (!clicked) {
+            const menus = [...document.querySelectorAll('[role="menu"], [role="listbox"]')].filter(
+              isVis
+            );
+            if (menus.length > 0 && document.body && typeof document.body.click === "function") {
+              document.body.click();
+            }
+          }
+          return clicked;
+        })
+        .catch(() => false);
+
+      if (typeof page.waitForTimeout === "function") {
+        await page.waitForTimeout(200);
+      }
+      state = await inspectOverlays();
+    }
+    return {
+      hadOverlay: true,
+      remainingOverlay: Boolean(state?.hasOverlay),
+    };
   } catch {
     // Best-effort modal dismissal must never break commands
+    return { hadOverlay: false, remainingOverlay: false };
+  }
+}
+
+export async function countSelected(page) {
+  if (!page || typeof page.evaluate !== "function") return 0;
+  try {
+    const n = await page.evaluate(() => {
+      if (typeof document === "undefined") return 0;
+      return [...document.querySelectorAll('[role="checkbox"]')].filter(
+        e => e.getAttribute("aria-checked") === "true"
+      ).length;
+    });
+    return Number(n) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function getSelectedKeys(page) {
+  if (!page || typeof page.evaluate !== "function") return null;
+  try {
+    return await page.evaluate(() => {
+      if (typeof document === "undefined") return null;
+      const selectedKeys = [];
+      const visibleKeys = [];
+      const seenSel = new Set();
+      const seenVis = new Set();
+      for (const a of document.querySelectorAll('a[href*="/photo/"]')) {
+        const m = (a.getAttribute("href") || "").match(/\/photo\/([A-Za-z0-9_-]+)/);
+        if (!m) continue;
+        const key = m[1];
+        if (!seenVis.has(key)) {
+          seenVis.add(key);
+          visibleKeys.push(key);
+        }
+        let p = a.parentElement;
+        let depth = 0;
+        let cb = null;
+        while (p && depth < 4) {
+          const cbs = p.querySelectorAll('[role="checkbox"]');
+          if (cbs.length === 1) {
+            cb = cbs[0];
+            break;
+          }
+          p = p.parentElement;
+          depth++;
+        }
+        if (cb && cb.getAttribute("aria-checked") === "true" && !seenSel.has(key)) {
+          seenSel.add(key);
+          selectedKeys.push(key);
+        }
+      }
+      const totalChecked = [...document.querySelectorAll('[role="checkbox"]')].filter(
+        e => e.getAttribute("aria-checked") === "true"
+      ).length;
+      return { selectedKeys, visibleKeys, totalChecked };
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function clearSelection(page, { maxRounds = 3 } = {}) {
+  if (!page || typeof page.evaluate !== "function") {
+    return { cleared: true, before: 0, remaining: 0 };
+  }
+  try {
+    const before = await countSelected(page);
+    if (before === 0) {
+      return { cleared: true, before: 0, remaining: 0 };
+    }
+
+    let remaining = before;
+    for (let round = 0; round < maxRounds && remaining > 0; round++) {
+      // 1) Prefer clicking top-bar Clear selection button
+      const clickedClear = await page
+        .evaluate(() => {
+          const isVisTop = el => {
+            const r =
+              typeof el.getBoundingClientRect === "function"
+                ? el.getBoundingClientRect()
+                : { width: 1, height: 1, top: 20 };
+            return r.width > 0 && r.height > 0 && r.top >= 0 && r.top < 120;
+          };
+          const btn = [...document.querySelectorAll('button, [role="button"]')].find(el => {
+            if (!isVisTop(el)) return false;
+            const lbl = (
+              el.getAttribute("aria-label") ||
+              el.getAttribute("data-tooltip") ||
+              el.innerText ||
+              ""
+            ).trim();
+            return /clear selection|取消选择|清除所选/i.test(lbl);
+          });
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })
+        .catch(() => false);
+
+      if (clickedClear && typeof page.waitForTimeout === "function") {
+        await page.waitForTimeout(200);
+        remaining = await countSelected(page);
+        if (remaining === 0) break;
+      }
+
+      // 2) Fallback: uncheck checked checkboxes directly
+      await page
+        .evaluate(() => {
+          const checked = [...document.querySelectorAll('[role="checkbox"]')].filter(
+            e => e.getAttribute("aria-checked") === "true"
+          );
+          for (const cb of checked) cb.click();
+          return checked.length;
+        })
+        .catch(() => 0);
+
+      if (typeof page.waitForTimeout === "function") {
+        await page.waitForTimeout(200);
+      }
+      remaining = await countSelected(page);
+      if (remaining === 0) break;
+
+      // 3) Last resort: press Escape only if no modal is open
+      const hasDlg = await page
+        .evaluate(
+          () =>
+            document.querySelectorAll('[role="dialog"], [role="alertdialog"]').length > 0
+        )
+        .catch(() => false);
+      if (!hasDlg && page.keyboard && typeof page.keyboard.press === "function") {
+        await page.keyboard.press("Escape").catch(() => {});
+        if (typeof page.waitForTimeout === "function") {
+          await page.waitForTimeout(200);
+        }
+        remaining = await countSelected(page);
+      }
+    }
+
+    return { cleared: remaining === 0, before, remaining };
+  } catch {
+    return { cleared: false, before: 0, remaining: -1 };
   }
 }
 
@@ -103,6 +360,116 @@ async function raiseLoginRequired(sessionCtx, log) {
   throw new Error("Google 账号未登录（已跳转至登录页）");
 }
 
+export async function handleLoginRedirect(page, log = () => {}) {
+  const ctx = page?._gphotosSession || null;
+  await raiseLoginRequired(ctx, log);
+}
+
+export async function detectPhotoPageState(page, { requireInfoControl = false, requireMoreOptions = false } = {}) {
+  return await page.evaluate(
+    ({ reqInfo, reqMore }) => {
+      if (/accounts\.google\.com/i.test(location.href)) return "LOGIN";
+      const title = document.title || "";
+      if (/404|can't find|couldn't find|找不到/i.test(title)) return "NOT_FOUND";
+
+      const hasMore = [...document.querySelectorAll('button, [role="button"]')].some(el => {
+        const r = el.getBoundingClientRect();
+        const lbl = (el.getAttribute("aria-label") || el.getAttribute("data-tooltip") || "").trim();
+        return (
+          r.width > 0 &&
+          r.height > 0 &&
+          r.top >= 0 &&
+          r.top < 120 &&
+          /^more options$|^更多选项$/i.test(lbl)
+        );
+      });
+      const hasInfo = !!document.querySelector(
+        'button[aria-label="Open info"], button[aria-label="Close info"], button[aria-label="打开信息"], button[aria-label="关闭信息"], [aria-label^="Date taken"], textarea[aria-label="Description"], textarea[aria-label="说明"]'
+      );
+      const hasTrash = [...document.querySelectorAll('button[aria-label], [role="button"][aria-label]')].some(el => {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0 || r.top < 0 || r.top > 120) return false;
+        return /move to trash|^delete$|移到回收站|移至回收站|删除/i.test(
+          (el.getAttribute("aria-label") || "").trim()
+        );
+      });
+      const hasPhotoUi = hasMore || hasInfo || hasTrash;
+      const bodyText = (document.body?.innerText || "").slice(0, 1500);
+      if (
+        !hasPhotoUi &&
+        /\b404\b|can't find photo|couldn't find|photo not found|item not found|page not found|找不到该照片|找不到照片|此照片不存在|无法找到/i.test(
+          bodyText
+        )
+      ) {
+        return "NOT_FOUND";
+      }
+      if (reqMore) return hasMore ? "READY" : null;
+      if (reqInfo) return hasInfo ? "READY" : null;
+      return hasPhotoUi ? "READY" : null;
+    },
+    { reqInfo: requireInfoControl, reqMore: requireMoreOptions }
+  );
+}
+
+export async function recoverPageAfterError(
+  page,
+  { sessionCtx = null, isUnresponsive = false, log = () => {} } = {}
+) {
+  if (!page) return { recovered: false, url: "" };
+  const ctx = sessionCtx || page?._gphotosSession || null;
+
+  if (isUnresponsive) {
+    try {
+      await dismissOverlays(page);
+      await gotoWithRecovery(page, PHOTOS_HOME_URL, { log });
+      await clearSelection(page).catch(() => {});
+      const finalUrl = await getPageUrl(page);
+      if (isGoogleLoginUrl(finalUrl)) {
+        if (ctx && !ctx.ephemeral) await handleAuthHandoff({ ...ctx, log }).catch(() => {});
+        return { recovered: false, needsLogin: true, url: finalUrl };
+      }
+      return { recovered: true, url: finalUrl };
+    } catch (recErr) {
+      log(
+        `页面恢复失败（持续无响应: ${recErr?.message || recErr}）；建议执行 gphotos close${
+          ctx?.spaceId != null ? ` --space ${ctx.spaceId}` : ""
+        } 后重新 launch`
+      );
+      return { recovered: false, url: await getPageUrl(page), error: String(recErr?.message || recErr) };
+    }
+  }
+
+  const curUrl = await getPageUrl(page);
+  if (isGoogleLoginUrl(curUrl)) {
+    if (ctx && !ctx.ephemeral) await handleAuthHandoff({ ...ctx, log }).catch(() => {});
+    return { recovered: false, needsLogin: true, url: curUrl };
+  }
+
+  const ov = await dismissOverlays(page);
+  const sel = await clearSelection(page);
+  const afterUrl = await getPageUrl(page);
+  const needHomeReset =
+    !isPhotosFeedUrl(afterUrl) || Boolean(ov?.remainingOverlay) || (sel && !sel.cleared);
+
+  if (needHomeReset) {
+    try {
+      log("出错后复位浏览器页面至 Google 相册首页…");
+      await gotoWithRecovery(page, PHOTOS_HOME_URL, { log });
+      const resetUrl = await getPageUrl(page);
+      if (isGoogleLoginUrl(resetUrl)) {
+        if (ctx && !ctx.ephemeral) await handleAuthHandoff({ ...ctx, log }).catch(() => {});
+        return { recovered: false, needsLogin: true, url: resetUrl };
+      }
+      return { recovered: true, resetToHome: true, url: resetUrl };
+    } catch (recErr) {
+      log(`复位首页失败: ${recErr?.message || recErr}`);
+      return { recovered: false, url: await getPageUrl(page), error: String(recErr?.message || recErr) };
+    }
+  }
+
+  return { recovered: true, resetToHome: false, url: afterUrl };
+}
+
 export async function ensurePhotosPage(
   page,
   {
@@ -120,35 +487,44 @@ export async function ensurePhotosPage(
   }
 
   if (!forceReload && isPhotosOrigin(currentUrl)) {
-    await dismissOverlays(page);
-    if (!requireFeed) {
-      if (await hasWizTokens(page)) {
-        return { reused: true, url: currentUrl };
+    const ov = await dismissOverlays(page);
+    if (!ov.remainingOverlay) {
+      if (!requireFeed) {
+        if (await hasWizTokens(page)) {
+          return { reused: true, url: currentUrl };
+        }
+      } else if (isPhotosFeedUrl(currentUrl)) {
+        const sel = await clearSelection(page);
+        if (sel.cleared) {
+          try {
+            const ready = await page.evaluate(() => {
+              const g = window.WIZ_global_data || {};
+              return {
+                url: location.href,
+                hasWiz: Boolean(g.SNlM0e && g.FdrFJe && g.cfb2h),
+                photos: document.querySelectorAll('a[href*="/photo/"]').length,
+                checkboxes: document.querySelectorAll('[role="checkbox"]').length,
+              };
+            });
+            if (isGoogleLoginUrl(ready.url)) {
+              await raiseLoginRequired(ctx, log);
+            }
+            if (ready.hasWiz && ready.photos > 0 && ready.checkboxes > 0) {
+              await scrollGrid(page, -1e9).catch(() => {});
+              return { reused: true, url: ready.url };
+            }
+          } catch (err) {
+            if (err instanceof AuthHandoffError) throw err;
+            if (!isUnresponsiveError(err)) {
+              log(`warm feed check failed, reloading: ${err.message || err}`);
+            }
+          }
+        } else {
+          log(`残留选中态无法清空 (remaining=${sel.remaining})，重载首页`);
+        }
       }
-    } else if (isPhotosFeedUrl(currentUrl)) {
-      try {
-        const ready = await page.evaluate(() => {
-          const g = window.WIZ_global_data || {};
-          return {
-            url: location.href,
-            hasWiz: Boolean(g.SNlM0e && g.FdrFJe && g.cfb2h),
-            photos: document.querySelectorAll('a[href*="/photo/"]').length,
-            checkboxes: document.querySelectorAll('[role="checkbox"]').length,
-          };
-        });
-        if (isGoogleLoginUrl(ready.url)) {
-          await raiseLoginRequired(ctx, log);
-        }
-        if (ready.hasWiz && ready.photos > 0 && ready.checkboxes > 0) {
-          await scrollGrid(page, -1e9).catch(() => {});
-          return { reused: true, url: ready.url };
-        }
-      } catch (err) {
-        if (err instanceof AuthHandoffError) throw err;
-        if (!isUnresponsiveError(err)) {
-          log(`warm feed check failed, reloading: ${err.message || err}`);
-        }
-      }
+    } else {
+      log("检测到无法关闭的残留弹窗，重载首页");
     }
   }
 

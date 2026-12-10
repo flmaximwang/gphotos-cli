@@ -1,13 +1,14 @@
 import { DEFAULT_STATE_DIR, loadConfig } from "./lib/config.mjs";
 import {
-  PHOTOS_HOME_URL,
+  clearSelection,
   dismissOverlays,
   ensurePhotosPage,
   getPageUrl,
-  gotoWithRecovery,
   isUnresponsiveError,
+  recoverPageAfterError,
 } from "./lib/browser.mjs";
 import {
+  AuthHandoffError,
   attachOrCreateTask,
   closeSession,
   launchSession,
@@ -16,11 +17,16 @@ import {
 } from "./lib/session.mjs";
 
 const DOM_HEAVY_MODES = new Set([
+  "put_keys",
+  "apply_keys",
   "put_document",
   "take_document",
+  "archive_keys",
+  "archive_album",
+  "trash_keys",
   "edit",
   "upload",
-  "archive_album",
+  "unclassified",
 ]);
 
 const MODE_REGISTRY = {
@@ -159,6 +165,7 @@ export async function run(
   try {
     if (!ephemeral && DOM_HEAVY_MODES.has(config.mode)) {
       await dismissOverlays(page);
+      await clearSelection(page);
     }
     const result = await handler({ page, task, session, config, ignoredKeys, paths, log });
     if (!ephemeral && session.spaceId != null) {
@@ -169,17 +176,47 @@ export async function run(
         ownership: task.ownership || "agent",
         page: page.label || "p1",
         last_used_at: new Date().toISOString(),
+        healthy: true,
+        last_error: null,
       });
     }
     log("RESULT_JSON " + JSON.stringify(result));
     return result;
   } catch (err) {
-    if (!ephemeral && isUnresponsiveError(err)) {
-      log(
-        `session ${session.spaceId}: recovering page from ${err.code || "EGO_PAGE_UNRESPONSIVE"}…`
-      );
-      await dismissOverlays(page);
-      await gotoWithRecovery(page, PHOTOS_HOME_URL, { log }).catch(() => {});
+    if (!ephemeral && session.spaceId != null) {
+      const isAuth = err instanceof AuthHandoffError || err?.name === "AuthHandoffError";
+      if (isAuth) {
+        const currentUrl = await getPageUrl(page);
+        recordSession(paths.stateDir, {
+          space_id: session.spaceId,
+          url: currentUrl || null,
+          ownership: task.ownership || "agentDelegatedToUser",
+          page: page.label || "p1",
+          last_used_at: new Date().toISOString(),
+        });
+      } else {
+        const unresp = isUnresponsiveError(err);
+        if (unresp) {
+          log(
+            `session ${session.spaceId}: recovering page from ${err.code || "EGO_PAGE_UNRESPONSIVE"}…`
+          );
+        }
+        const rec = await recoverPageAfterError(page, {
+          sessionCtx: page._gphotosSession,
+          isUnresponsive: unresp,
+          log,
+        });
+        const finalUrl = rec.url || (await getPageUrl(page));
+        recordSession(paths.stateDir, {
+          space_id: session.spaceId,
+          url: finalUrl || null,
+          ownership: rec.needsLogin ? "agentDelegatedToUser" : (task.ownership || "agent"),
+          page: page.label || "p1",
+          last_used_at: new Date().toISOString(),
+          healthy: rec.recovered !== false,
+          last_error: rec.recovered === false ? (rec.error || String(err?.message || err)) : null,
+        });
+      }
     }
     throw err;
   } finally {

@@ -111,7 +111,7 @@ export function recordSession(stateDir, entry) {
   const key = String(id);
   const nowIso = new Date().toISOString();
   const prev = store.sessions[key] || {};
-  store.sessions[key] = {
+  const next = {
     space_id: id,
     name: entry.name ?? prev.name ?? null,
     created_at: entry.created_at ?? prev.created_at ?? nowIso,
@@ -121,6 +121,12 @@ export function recordSession(stateDir, entry) {
     ownership: entry.ownership ?? prev.ownership ?? "agent",
     page: entry.page ?? prev.page ?? "p1",
   };
+  const healthy = entry.healthy !== undefined ? entry.healthy : prev.healthy;
+  if (healthy === false) {
+    next.healthy = false;
+    next.last_error = entry.last_error ?? prev.last_error ?? null;
+  }
+  store.sessions[key] = next;
   saveSessionsStore(stateDir, store);
   return store.sessions[key];
 }

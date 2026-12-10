@@ -7,7 +7,16 @@ import {
   labelDate,
   parseRatingFromAlbum,
 } from "./lib/config.mjs";
-import { ensureRpcReady, loadFeed, scanFeed, waitFor } from "./lib/browser.mjs";
+import {
+  detectPhotoPageState,
+  ensureRpcReady,
+  gotoWithRecovery,
+  handleLoginRedirect,
+  loadFeed,
+  scanFeed,
+  waitFor,
+} from "./lib/browser.mjs";
+import { AuthHandoffError } from "./lib/session.mjs";
 import { getDownloadInfo, listAlbums, metaAll } from "./lib/rpc.mjs";
 import {
   extractPhotoLocation,
@@ -380,7 +389,7 @@ export async function runTripState({ config, paths }) {
   throw new Error(`unknown trip action: ${action}`);
 }
 
-export async function runThumbs({ page, config }) {
+export async function runThumbs({ page, config, log = console.log }) {
   const maxCount = config.limit > 0 ? config.limit : 20;
   const targetKeys = config.keys.slice(0, maxCount);
   if (!targetKeys.length) throw new Error("thumbs requires non-empty keys");
@@ -390,16 +399,27 @@ export async function runThumbs({ page, config }) {
   const failed = [];
   for (const key of targetKeys) {
     try {
-      await page.goto(`https://photos.google.com/photo/${encodeURIComponent(key)}`, {
-        waitUntil: "domcontentloaded",
-        timeout: 30000,
-      });
+      await gotoWithRecovery(
+        page,
+        `https://photos.google.com/photo/${encodeURIComponent(key)}`,
+        { waitUntil: "domcontentloaded", timeout: 30000, log }
+      );
       await waitFor(
         page,
         async () => {
+          const pageState = await detectPhotoPageState(page);
+          if (pageState === "LOGIN") {
+            await handleLoginRedirect(page, log);
+          }
+          if (pageState === "NOT_FOUND") {
+            throw new Error(`照片不存在或无权访问: ${key}`);
+          }
           const info = await page.evaluate(() => {
             const imgs = [...document.querySelectorAll("img")].filter(
-              im => im.complete && im.getBoundingClientRect().width > 120
+              im =>
+                im.complete &&
+                im.getBoundingClientRect().width > 120 &&
+                (im.src.includes("googleusercontent.com") || im.naturalWidth > 200)
             );
             const big = imgs.sort(
               (a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width
@@ -418,7 +438,7 @@ export async function runThumbs({ page, config }) {
             };
           });
           if (/accounts\.google\.com/i.test(info.url)) {
-            throw new Error("Google 账号未登录");
+            await handleLoginRedirect(page, log);
           }
           return info.ok;
         },
@@ -428,6 +448,7 @@ export async function runThumbs({ page, config }) {
       await page.screenshot({ path: outPath });
       saved.push({ key, path: outPath });
     } catch (e) {
+      if (e instanceof AuthHandoffError || e?.name === "AuthHandoffError") throw e;
       failed.push({ key, err: String(e.message || e) });
     }
   }

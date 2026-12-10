@@ -7,20 +7,21 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { waitFor } from "./lib/browser.mjs";
+import { gotoWithRecovery, handleLoginRedirect, waitFor } from "./lib/browser.mjs";
 import { metaAll } from "./lib/rpc.mjs";
 import { readExif } from "./lib/exif.mjs";
 import { selectAllByKeys } from "./lib/selection.mjs";
 import { archiveSelected, ensureAlbumAndAddKeys, verifyInAlbum } from "./lib/album.mjs";
 
-export async function readRecentAddedKeys(page, { limit = 40, reload = true } = {}) {
+export async function readRecentAddedKeys(page, { limit = 40, reload = true, log = () => {} } = {}) {
   const onTra = await page
     .evaluate(() => /\/search\/_tra_/.test(location.pathname))
     .catch(() => false);
   if (reload || !onTra) {
-    await page.goto("https://photos.google.com/search/_tra_", {
+    await gotoWithRecovery(page, "https://photos.google.com/search/_tra_", {
       waitUntil: "domcontentloaded",
       timeout: 45000,
+      log,
     });
   }
   await waitFor(
@@ -35,7 +36,7 @@ export async function readRecentAddedKeys(page, { limit = 40, reload = true } = 
         }
         return null;
       });
-      if (st === "LOGIN") throw new Error("Google 账号未登录（已跳转至登录页）");
+      if (st === "LOGIN") await handleLoginRedirect(page, log);
       return st === "READY" || st === "EMPTY";
     },
     { timeoutMs: 25000, intervalMs: 400, desc: "Recently added (_tra_) page" }
@@ -80,14 +81,15 @@ export async function uploadFilesOnPage(
   });
 
   // 1. Snapshot existing Recently Added keys before uploading
-  const beforeList = await readRecentAddedKeys(page, { limit: 50, reload: true });
+  const beforeList = await readRecentAddedKeys(page, { limit: 50, reload: true, log });
   const beforeSet = new Set(beforeList);
   log(`上传前最近添加快照: ${beforeList.length} 条`);
 
   // 2. Navigate to Google Photos main page where "Create and add photos" is always available
-  await page.goto("https://photos.google.com/", {
+  await gotoWithRecovery(page, "https://photos.google.com/", {
     waitUntil: "domcontentloaded",
     timeout: 45000,
+    log,
   });
 
   const addBtnRect = await waitFor(
@@ -105,7 +107,7 @@ export async function uploadFilesOnPage(
         const r = btn.getBoundingClientRect();
         return { x: r.left + r.width / 2, y: r.top + r.height / 2, label: btn.getAttribute("aria-label") };
       });
-      if (st?.err === "LOGIN") throw new Error("Google 账号未登录（已跳转至登录页）");
+      if (st?.err === "LOGIN") await handleLoginRedirect(page, log);
       return st;
     },
     { timeoutMs: 25000, intervalMs: 400, desc: "Create and add photos button" }

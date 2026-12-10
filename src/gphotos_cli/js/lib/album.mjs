@@ -1,4 +1,4 @@
-import { waitFor } from "./browser.mjs";
+import { clearSelection, dismissOverlays, waitFor } from "./browser.mjs";
 import {
   addItemsToAlbumRpc,
   createAlbumWithItems,
@@ -128,13 +128,10 @@ const ADD_BTN_DECL = `const findAddBtn = ${findAddBtn.toString()};`;
 const ADD_BTN = `(() => { ${ADD_BTN_DECL} return !!findAddBtn(); })()`;
 
 export async function addSelectedToAlbum(page, target, log = console.log) {
-  // 有残留对话框才按 Escape：无对话框时按 Escape 会清空选中态，反而让工具栏消失
-  const openDialogs = await page.evaluate(
-    () => document.querySelectorAll('[role="dialog"]').length
-  );
-  if (openDialogs > 0) {
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(500);
+  // 有残留对话框/菜单才关闭：无弹窗时避免多余 Escape 清空选中态
+  const ov = await dismissOverlays(page);
+  if (ov?.hadOverlay) {
+    await page.waitForTimeout(300);
   }
 
   await waitFor(page, () => page.evaluate(ADD_BTN), {
@@ -208,11 +205,19 @@ export async function addSelectedToAlbum(page, target, log = console.log) {
     });
   }
 
-  await waitFor(page, async () => (await countSelected(page)) === 0, {
-    timeoutMs: 8000,
-    intervalMs: 400,
-    desc: "selection clear after add to album",
-  }).catch(() => {});
+  try {
+    await waitFor(page, async () => (await countSelected(page)) === 0, {
+      timeoutMs: 8000,
+      intervalMs: 400,
+      desc: "selection clear after add to album",
+    });
+  } catch {
+    const remaining = await countSelected(page);
+    if (remaining > 0) {
+      log(`警告：加入相册后仍有 ${remaining} 项保持选中，强制清理选中态`);
+      await clearSelection(page);
+    }
+  }
   await page.waitForTimeout(1000);
   return picked;
 }
@@ -350,11 +355,19 @@ export async function archiveSelected(page, log = console.log) {
     await page.keyboard.press("Shift+A");
   }
 
-  await waitFor(page, async () => (await countSelected(page)) === 0, {
-    timeoutMs: 8000,
-    intervalMs: 400,
-    desc: "selection clear after archive",
-  }).catch(() => {});
+  try {
+    await waitFor(page, async () => (await countSelected(page)) === 0, {
+      timeoutMs: 8000,
+      intervalMs: 400,
+      desc: "selection clear after archive",
+    });
+  } catch {
+    const remaining = await countSelected(page);
+    if (remaining > 0) {
+      log(`警告：归档后仍有 ${remaining} 项保持选中，强制清理选中态`);
+      await clearSelection(page);
+    }
+  }
   await page.waitForTimeout(1500);
   return true;
 }
