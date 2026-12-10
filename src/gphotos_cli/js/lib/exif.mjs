@@ -219,41 +219,43 @@ export function readExif(filePath) {
 export function writeExif(
   filePath,
   {
-    year,
-    month,
-    day,
-    hour24,
-    minute,
+    year = null,
+    month = null,
+    day = null,
+    hour24 = null,
+    minute = null,
     second = 0,
     tzOffsetMs = null,
     description = undefined,
     writeGps = false,
+    removeGps = false,
     lat = null,
     lng = null,
   }
 ) {
   const bin = findExiftool();
-  const dtStr = `${year}:${pad2(month)}:${pad2(day)} ${pad2(hour24)}:${pad2(minute)}:${pad2(second)}`;
-  const offStr = tzOffsetMs != null ? formatExifOffset(tzOffsetMs) : null;
+  const args = ["-overwrite_original", "-P"];
 
-  const args = [
-    "-overwrite_original",
-    "-P",
-    `-EXIF:DateTimeOriginal=${dtStr}`,
-    `-EXIF:CreateDate=${dtStr}`,
-    `-EXIF:ModifyDate=${dtStr}`,
-  ];
-
-  if (offStr) {
+  let dtStr = null;
+  let offStr = tzOffsetMs != null ? formatExifOffset(tzOffsetMs) : null;
+  if (year != null && month != null && day != null && hour24 != null && minute != null) {
+    dtStr = `${year}:${pad2(month)}:${pad2(day)} ${pad2(hour24)}:${pad2(minute)}:${pad2(second)}`;
     args.push(
-      `-EXIF:OffsetTimeOriginal=${offStr}`,
-      `-EXIF:OffsetTimeDigitized=${offStr}`,
-      `-EXIF:OffsetTime=${offStr}`,
-      `-XMP:DateTimeOriginal=${dtStr}${offStr}`,
-      `-XMP:CreateDate=${dtStr}${offStr}`
+      `-EXIF:DateTimeOriginal=${dtStr}`,
+      `-EXIF:CreateDate=${dtStr}`,
+      `-EXIF:ModifyDate=${dtStr}`
     );
-  } else {
-    args.push(`-XMP:DateTimeOriginal=${dtStr}`, `-XMP:CreateDate=${dtStr}`);
+    if (offStr) {
+      args.push(
+        `-EXIF:OffsetTimeOriginal=${offStr}`,
+        `-EXIF:OffsetTimeDigitized=${offStr}`,
+        `-EXIF:OffsetTime=${offStr}`,
+        `-XMP:DateTimeOriginal=${dtStr}${offStr}`,
+        `-XMP:CreateDate=${dtStr}${offStr}`
+      );
+    } else {
+      args.push(`-XMP:DateTimeOriginal=${dtStr}`, `-XMP:CreateDate=${dtStr}`);
+    }
   }
 
   if (description !== undefined) {
@@ -267,7 +269,15 @@ export function writeExif(
     );
   }
 
-  if (writeGps && typeof lat === "number" && typeof lng === "number" && Number.isFinite(lat) && Number.isFinite(lng)) {
+  if (removeGps) {
+    args.push("-GPS:All=", "-XMP:GPSLatitude=", "-XMP:GPSLongitude=");
+  } else if (
+    writeGps &&
+    typeof lat === "number" &&
+    typeof lng === "number" &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng)
+  ) {
     args.push(
       `-GPSLatitude=${Math.abs(lat)}`,
       `-GPSLatitudeRef=${lat >= 0 ? "N" : "S"}`,

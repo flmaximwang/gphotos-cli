@@ -1,17 +1,21 @@
-# edit — date, location, description, EXIF
+# edit & describe — file-backed date/location/MotionPhoto and UI descriptions
 
-`gphotos edit` changes a photo's date/time, GPS location, or description. It also
-rewrites EXIF through a re-upload pipeline and backfills missing GPS from nearby
-photos.
+`gphotos edit` modifies a photo's date/time, timezone, and GPS location **strictly
+through the original file** (download → ExifTool rewrite → MotionPhoto mux for
+Live Photos → re-upload → verify via `fDcn4b` → restore albums/description/favorite/archive
+→ optionally trash old copy). It **never** calls Google Photos' web UI date or
+location editors.
+
+`gphotos describe` is the dedicated command for Google Photos item descriptions
+(which are server-side only and not populated from EXIF).
 
 ```bash
-gphotos edit <key...> [date/time options] [location options] [description options]
+gphotos edit <key...> [date/time options] [location options] [--replace yes|no]
 gphotos edit location --auto <key...>
 gphotos edit --auto-location <key...>
+gphotos describe <key...> "text" [--append] [--dry-run]
+gphotos describe <key...> --clear [--dry-run]
 ```
-
-Multiple edit kinds can be combined in one call, except the mutually exclusive
-pairs listed below.
 
 ## Date and time
 
@@ -30,14 +34,18 @@ gphotos edit <key...> --date 2025.10.01 --time 09:00 --tz auto
 | `--shift ±N[s\|m\|h\|d]` | Shift the existing timestamp instead of setting it. |
 
 Changing only the date keeps the time of day; changing only the time keeps the
-date. `--tz auto` is the default and is what keeps a trip photo's local time
-correct after travel.
+date. Location-derived timezone (`auto`) is used by default when no explicit
+offset is passed.
 
 ## Location
 
+Place names are resolved read-only via OpenStreetMap Nominatim (or parsed directly
+from `lat,lng` coordinates) and written into EXIF GPS tags (`--pick N` selects
+candidate N).
+
 ```bash
 gphotos edit location <key> "Tokyo Tower"
-gphotos edit location <key> --pick 2
+gphotos edit location <key> "Tokyo Tower" --pick 2
 gphotos edit location <key> --clear-location
 gphotos edit --location "<lat>,<lon>" <key>
 ```
@@ -45,17 +53,33 @@ gphotos edit --location "<lat>,<lon>" <key>
 | Option | Meaning |
 | --- | --- |
 | positional query | Place name or `lat,lon`. |
-| `--pick N` | Choose the Nth search result. |
-| `--clear-location` | Remove GPS. |
-| `--write-gps` | With `--rewrite-exif`, write GPS into the EXIF too. |
+| `--pick N` | Choose the Nth Nominatim search candidate (default 1). |
+| `--clear-location` | Remove GPS tags (`-GPS:All=`, `-XMP:GPSLatitude=`, `-XMP:GPSLongitude=`). |
 
-Camera-written GPS cannot always be edited in the web UI; use `--rewrite-exif`
-when Google Photos shows the location as locked.
+## Live Photos and MotionPhotos
+
+When a target downloads as an Apple Live Photo ZIP (`.heic`/`.jpg` + `.mov`) or
+an existing Google/Samsung MotionPhoto:
+
+1. ExifTool rewrites date/tz/GPS on the standalone primary image **first** (never
+   on an already-muxed container).
+2. A pure-JS muxer injects `GCamera:MotionPhoto` + `Container:Directory` XMP on
+   the primary image, appends the original `.mov` + Samsung `SEFD/SEFT` (HEIC
+   `mpvd` after `mdat`, or JPEG `SEFH/SEFT`) with zero video transcoding.
+3. A container validator asserts `[ftyp][...][mdat][mpvd]` (HEIC) or JPEG `SEFT`
+   before upload.
+
+Standalone videos (`.mov`/`.mp4`) are rejected with `UNSUPPORTED_MEDIA_TYPE`.
+
+## Replacement policy (`--replace`)
+
+- `--replace yes` (default): moves the old item to Trash **only after**
+  `fDcn4b` confirms date/tz/location, albums, favorite, archive, and preserved
+  description on the new item.
+- `--replace no` (or legacy `--keep-old`): keeps both the old and new items.
+- `--force`: rewrites and re-uploads even when EXIF and `fDcn4b` already match.
 
 ## Automatic location backfill
-
-Photos often arrive without GPS (screenshots, imports, edits). `--auto` fills
-them from the nearest geotagged photo in time:
 
 ```bash
 gphotos edit location --auto <key...>
@@ -73,97 +97,20 @@ gphotos edit --auto-location --force-location <key...>
 | `--force-location` | Also overwrite photos that already have GPS. |
 | `--dry-run` | Plan only; report `would_backfill` without writing. |
 
-Algorithm:
+Per-item status in `autoLocation.status`: `backfilled`, `would_backfill`,
+`skipped_has_gps`, `no_anchor_within_window`, `no_timestamp`, or `error`.
 
-1. Split targets into those that already have GPS and those that do not
-   (unless `--force-location`).
-2. Fetch the timestamp span of the targets, padded by `windowHours` on both
-   sides.
-3. Collect GPS anchors in that span from the surrounding timeline.
-4. For each target, pick the nearest anchor in time within the window.
-5. Write that anchor's coordinates and report the result.
-
-Per-item status in `autoLocation.status`:
-
-| Status | Meaning |
-| --- | --- |
-| `backfilled` | Coordinates written. |
-| `would_backfill` | Dry run; coordinates would be written. |
-| `skipped_has_gps` | Photo already had GPS (no `--force-location`). |
-| `no_anchor_within_window` | No geotagged photo close enough in time. |
-| `no_timestamp` | Photo has no usable capture time. |
-| `pending` / `error` | Write in progress or failed. |
-
-The run summary counts each status and lists the anchor used per key. Nothing
-is written unless a target has both a timestamp and an in-window anchor.
-
-## Description
+## Item descriptions (`gphotos describe`)
 
 ```bash
-gphotos edit description <key> "Sunset over the bay"
-gphotos edit description <key> " — day 2" --append
-gphotos edit description <key> --clear-description
+gphotos describe <key> "Sunset over the bay"
+gphotos describe <key> " — day 2" --append
+gphotos describe <key> --clear
 ```
-
-Aliases: `--desc`, `--caption`, `--text`, and the subcommand names `desc` /
-`caption`. `--append` adds to the existing text; `--clear-description` empties
-it.
-
-## EXIF rewrite pipeline
-
-Google Photos does not always read date/location from EXIF, and its web editor
-does not rewrite the original file. `--rewrite-exif` fixes the actual bytes:
-
-```bash
-gphotos edit <key...> --date 2025.10.01 --time 14:30 \
-  --rewrite-exif --keep-old
-```
-
-Steps:
-
-1. Download the original(s).
-2. Rewrite EXIF timestamps (and GPS with `--write-gps`) with ExifTool.
-3. Re-upload the rewritten file.
-4. Restore description, albums, and other metadata onto the new item.
-5. Verify the restored state.
-6. Move the old item to Trash, unless `--keep-old` is given.
-
-Requires ExifTool. `--keep-old` leaves the original in place; `--force` is
-accepted for scripted retries but is not normally needed. The pipeline can be
-slow for large batches and stops that item on the first failed step.
-
-## Output
-
-Per photo, the JSON result includes the applied changes and a verification flag.
-Auto-location adds:
-
-```json
-"autoLocation": {
-  "status": "backfilled",
-  "windowHours": 8,
-  "anchorKey": "<mediaKey>",
-  "anchorDeltaMinutes": -37,
-  "lat": 35.6586,
-  "lon": 139.7454
-}
-```
-
-and the run summary contains `backfilled`, `wouldBackfill`, `skippedHasGps`,
-`noAnchor`, `noTimestamp`, and `failed` counts.
 
 ## Mutual exclusions
 
 - `--auto-location` cannot be combined with `--location` or `--clear-location`.
 - `--location` and `--clear-location` are exclusive.
-- `--description` and `--clear-description` are exclusive.
-- `--keep-old`, `--write-gps`, and `--force` require `--rewrite-exif`.
-- Videos cannot be edited this way.
-
-## Troubleshooting
-
-| Symptom | Fix |
-| --- | --- |
-| `no anchor within window` | Widen `--window-hours`, or add GPS to a nearby photo first. |
-| Location still shows as locked | Use `--rewrite-exif --write-gps`. |
-| Time off by hours after travel | Set `--tz auto` (or an explicit offset) when changing the date. |
-| EXIF rewrite fails | Install ExifTool; re-run with `--keep-old` to avoid losing the original. |
+- Description edits are rejected on `gphotos edit`; use `gphotos describe`.
+- Standalone videos cannot be edited with `gphotos edit`.

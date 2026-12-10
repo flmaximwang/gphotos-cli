@@ -811,14 +811,20 @@ def test_edit_legacy_flags():
     }
     rewrite = cli.parse_command(["edit", KEY, "--rewrite-exif", "--keep-old", "--write-gps", "--force"])
     assert rewrite.run_cfg["extra"]["edit"] == {
-        "rewriteExif": True,
+        "replace": False,
         "keepOld": True,
-        "writeGps": True,
         "force": True,
     }
+    replace_yes = cli.parse_command(["edit", KEY, "--date", "2019-08-01", "--replace", "yes"])
+    assert replace_yes.run_cfg["extra"]["edit"]["replace"] is True
+    replace_no = cli.parse_command(["edit", KEY, "--date", "2019-08-01", "--replace=no"])
+    assert replace_no.run_cfg["extra"]["edit"]["replace"] is False
+    with pytest.raises(cli.UsageError, match="--replace must be"):
+        cli.parse_command(["edit", KEY, "--date", "2019-08-01", "--replace", "maybe"])
+
     shift = cli.parse_command(["edit", "date", "+1d", KEY])
     assert shift.run_cfg["extra"]["edit"] == {"shift": "+1d"}
-    with pytest.raises(cli.UsageError, match="require --rewrite-exif"):
+    with pytest.raises(cli.UsageError, match="at least one of"):
         cli.parse_command(["edit", KEY, "--keep-old"])
     with pytest.raises(cli.UsageError, match="at least one mediaKey"):
         cli.parse_command(["edit", "--date", "2019-08-01"])
@@ -826,15 +832,49 @@ def test_edit_legacy_flags():
         cli.parse_command(["edit", KEY])
 
 
-def test_edit_location_and_description_positional():
+def test_edit_location_and_describe_separation():
     command = cli.parse_command(["edit", "location", "Kyoto, Japan", KEY])
     assert command.run_cfg["extra"]["edit"] == {"location": "Kyoto, Japan"}
     cleared = cli.parse_command(["edit", "loc", "--clear", KEY])
     assert cleared.run_cfg["extra"]["edit"] == {"clearLocation": True}
-    desc = cli.parse_command(["edit", "desc", "hello world", "--append", KEY])
-    assert desc.run_cfg["extra"]["edit"] == {"description": "hello world", "append": True}
+    with pytest.raises(cli.UsageError, match="gphotos describe"):
+        cli.parse_command(["edit", "desc", "hello world", "--append", KEY])
+    with pytest.raises(cli.UsageError, match="gphotos describe"):
+        cli.parse_command(["edit", KEY, "--description", "hello"])
+    with pytest.raises(cli.UsageError, match="gphotos describe"):
+        cli.parse_command(["edit", KEY, "--clear-description"])
     with pytest.raises(cli.UsageError, match="cannot combine --location"):
         cli.parse_command(["edit", KEY, "--location", "X", "--clear-location"])
+
+
+def test_describe_parsing():
+    pos = cli.parse_command(["describe", KEY, "hello world"])
+    assert pos.run_cfg == {
+        "mode": "describe",
+        "keys": [KEY],
+        "extra": {"describe": {"text": "hello world"}},
+    }
+    flagged = cli.parse_command(["describe", KEY, "--text", "day 2", "--append", "--dry-run"])
+    assert flagged.run_cfg == {
+        "mode": "describe",
+        "keys": [KEY],
+        "dryRun": True,
+        "extra": {"describe": {"text": "day 2", "append": True}},
+    }
+    cleared = cli.parse_command(["describe", KEY, "--clear"])
+    assert cleared.run_cfg == {
+        "mode": "describe",
+        "keys": [KEY],
+        "extra": {"describe": {"clear": True}},
+    }
+    with pytest.raises(cli.UsageError, match="at least one mediaKey"):
+        cli.parse_command(["describe", "hello"])
+    with pytest.raises(cli.UsageError, match="specify description text or --clear"):
+        cli.parse_command(["describe", KEY])
+    with pytest.raises(cli.UsageError, match="cannot combine --clear"):
+        cli.parse_command(["describe", KEY, "--clear", "hello"])
+    with pytest.raises(cli.UsageError, match="cannot combine --clear"):
+        cli.parse_command(["describe", KEY, "--clear", "--append"])
 
 
 def test_edit_auto_location_flags():

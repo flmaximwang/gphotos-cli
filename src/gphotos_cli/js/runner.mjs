@@ -25,6 +25,7 @@ const DOM_HEAVY_MODES = new Set([
   "archive_album",
   "trash_keys",
   "edit",
+  "describe",
   "upload",
   "unclassified",
 ]);
@@ -45,6 +46,7 @@ const MODE_REGISTRY = {
   upload: { module: "./upload.mjs", exportName: "runUpload", needsBrowser: true },
   download: { module: "./download.mjs", exportName: "runDownload", needsBrowser: true },
   edit: { module: "./edit.mjs", exportName: "runEdit", needsBrowser: true },
+  describe: { module: "./describe.mjs", exportName: "runDescribe", needsBrowser: true },
   unclassified: { module: "./unclassified.mjs", exportName: "runUnclassified", needsBrowser: true },
   trip_state: { module: "./scan.mjs", exportName: "runTripState", needsBrowser: false },
 };

@@ -29,10 +29,9 @@ EDIT_SUBCOMMANDS = (
     "datetime",
     "location",
     "loc",
-    "description",
-    "desc",
-    "caption",
 )
+
+_EDIT_DESC_SUBCOMMANDS = ("description", "desc", "caption")
 
 _KEY_RE = re.compile(r"^AF1Qip[A-Za-z0-9_-]{20,}$")
 _SHIFT_RE = re.compile(r"^[+-]\d+[dhm]$", re.I)
@@ -46,13 +45,20 @@ _EDIT_VALUE_FLAGS = {
     "--shift",
     "--location",
     "--loc",
+    "--pick",
+    "--replace",
+    "--window-hours",
+    "--max-hours",
+}
+
+_EDIT_REJECTED_DESC_FLAGS = {
     "--description",
     "--desc",
     "--caption",
     "--text",
-    "--pick",
-    "--window-hours",
-    "--max-hours",
+    "--clear-description",
+    "--clear-caption",
+    "--append",
 }
 
 _TRIP_USAGE = (
@@ -119,16 +125,19 @@ Subcommands:
            [--overwrite] [--dry-run] [--no-exif-check]
   download <key...> [--out DIR] [--overwrite] [--dry-run] [--no-exif-check]
                                 Download album/photos and verify EXIF integrity
-  edit [date|time|datetime|location|loc|description|desc|caption] <key...> [options]
-                                Edit date/time/tz/location/description.
+  edit [date|time|datetime|location|loc] <key...> [options]
+                                File-backed EXIF/MotionPhoto metadata edit
+                                (date/time/tz and location only; never UI-only).
                                 Options: --date, --time, --tz (+08:00|IANA|auto|keep),
-                                  --shift, --rewrite-exif [--keep-old] [--write-gps]
-                                  [--force], --location/--clear-location, --pick N,
-                                  --description/--clear-description, --append,
-                                  --clear, --dry-run,
+                                  --shift, --location "Place|lat,lng" [--pick N],
+                                  --clear-location, --clear (with `location`),
+                                  --replace yes|no (default yes; --keep-old alias),
+                                  --force, --dry-run,
                                   --auto-location (or --auto with `location`),
                                   --window-hours/--max-hours N,
                                   --force-location
+  describe <key...> "text" | --text "text" | --clear [--append] [--dry-run]
+                                Edit Google Photos item description (UI-backed)
   unclassified [options]        Find photos not in any album and add them to the
                                 target album (default: ❓未归档)
                                 Options: --album NAME, --dry-run, --limit N, --days N,
@@ -931,6 +940,15 @@ def _parse_download(args: Sequence[str]) -> dict[str, Any]:
     return cfg
 
 
+def _replace_value(raw: str) -> bool:
+    norm = str(raw).strip().lower()
+    if norm == "yes":
+        return True
+    if norm == "no":
+        return False
+    _err(f"edit: --replace must be 'yes' or 'no', got {raw!r}")
+
+
 def _apply_edit_value(edit_opts: dict[str, Any], flag: str, value: str) -> None:
     if flag == "--date":
         edit_opts["date"] = value
@@ -942,10 +960,10 @@ def _apply_edit_value(edit_opts: dict[str, Any], flag: str, value: str) -> None:
         edit_opts["shift"] = value
     elif flag in ("--location", "--loc"):
         edit_opts["location"] = value
-    elif flag in ("--description", "--desc", "--caption", "--text"):
-        edit_opts["description"] = value
     elif flag == "--pick":
         edit_opts["pick"] = _pick_value(value)
+    elif flag == "--replace":
+        edit_opts["replace"] = _replace_value(value)
     elif flag in ("--window-hours", "--max-hours"):
         edit_opts["windowHours"] = _positive_float(value, flag, "edit")
 
@@ -958,6 +976,11 @@ def _parse_edit(args: Sequence[str]) -> dict[str, Any]:
     dry_run = False
     sub: str | None = None
     rest = list(args)
+    if rest and rest[0] in _EDIT_DESC_SUBCOMMANDS:
+        _err(
+            "edit: descriptions are managed by `gphotos describe` "
+            '(e.g. `gphotos describe <key...> "text"`)'
+        )
     if rest and rest[0] in EDIT_SUBCOMMANDS:
         sub = rest.pop(0)
 
@@ -977,47 +1000,46 @@ def _parse_edit(args: Sequence[str]) -> dict[str, Any]:
         if token == "--":
             end_flags = True
             index += 1
+        elif token in _EDIT_REJECTED_DESC_FLAGS or (
+            eq and eq[0] in _EDIT_REJECTED_DESC_FLAGS
+        ):
+            _err("edit: descriptions are managed by `gphotos describe`")
         elif token == "--dry-run":
             dry_run = True
             index += 1
-        elif token == "--rewrite-exif":
-            edit_opts["rewriteExif"] = True
+        elif token in ("--rewrite-exif", "--write-gps"):
+            # Deprecated: file-backed ExifTool rewrite is now the default and only mode.
             index += 1
         elif token == "--keep-old":
+            edit_opts["replace"] = False
             edit_opts["keepOld"] = True
-            index += 1
-        elif token == "--write-gps":
-            edit_opts["writeGps"] = True
             index += 1
         elif token == "--force":
             edit_opts["force"] = True
             index += 1
-        elif token == "--append":
-            edit_opts["append"] = True
-            index += 1
         elif token == "--clear-location":
             edit_opts["clearLocation"] = True
-            index += 1
-        elif token in ("--clear-description", "--clear-caption"):
-            edit_opts["clearDescription"] = True
             index += 1
         elif token == "--clear":
             if sub in ("location", "loc"):
                 edit_opts["clearLocation"] = True
-            elif sub in ("description", "desc", "caption"):
-                edit_opts["clearDescription"] = True
             else:
                 _err(
-                    "edit: --clear requires subcommand 'location' or "
-                    "'description'/'caption' (or use --clear-location / "
-                    "--clear-description)"
+                    "edit: --clear requires subcommand 'location' "
+                    "(or use --clear-location)"
                 )
             index += 1
         elif token == "--auto-location":
             edit_opts["autoLocation"] = True
             index += 1
-        elif token == "--auto" and sub in ("location", "loc"):
-            edit_opts["autoLocation"] = True
+        elif token == "--auto":
+            if sub in ("location", "loc"):
+                edit_opts["autoLocation"] = True
+            else:
+                _err(
+                    "edit: --auto requires subcommand 'location' "
+                    "(or use --auto-location)"
+                )
             index += 1
         elif token == "--force-location":
             edit_opts["forceLocation"] = True
@@ -1047,12 +1069,6 @@ def _parse_edit(args: Sequence[str]) -> dict[str, Any]:
             and not edit_opts.get("clearLocation")
         ):
             edit_opts["location"] = joined
-        elif (
-            sub in ("description", "desc", "caption")
-            and "description" not in edit_opts
-            and not edit_opts.get("clearDescription")
-        ):
-            edit_opts["description"] = joined
         elif sub in ("date", "time", "datetime"):
             joined = joined.strip()
             if _SHIFT_RE.match(joined) and "shift" not in edit_opts:
@@ -1076,30 +1092,19 @@ def _parse_edit(args: Sequence[str]) -> dict[str, Any]:
             "time",
             "tz",
             "shift",
-            "rewriteExif",
             "location",
             "clearLocation",
-            "description",
-            "clearDescription",
             "autoLocation",
+            "force",
         )
     )
-    if (
-        edit_opts.get("keepOld")
-        or edit_opts.get("writeGps")
-        or edit_opts.get("force")
-    ) and not edit_opts.get("rewriteExif"):
-        _err("edit: --keep-old, --write-gps, and --force require --rewrite-exif")
     if not has_op:
         _err(
             "edit: specify at least one of --date/--time/--tz/--shift, "
-            "--rewrite-exif, --location/--clear-location, "
-            "--description/--clear-description, --auto-location"
+            "--location/--clear-location, --auto-location"
         )
     if edit_opts.get("location") is not None and edit_opts.get("clearLocation"):
         _err("edit: cannot combine --location with --clear-location")
-    if edit_opts.get("description") is not None and edit_opts.get("clearDescription"):
-        _err("edit: cannot combine --description with --clear-description")
     if edit_opts.get("autoLocation") and (
         edit_opts.get("location") is not None or edit_opts.get("clearLocation")
     ):
@@ -1109,6 +1114,72 @@ def _parse_edit(args: Sequence[str]) -> dict[str, Any]:
     if dry_run:
         cfg["dryRun"] = True
     cfg["extra"] = {"edit": edit_opts}
+    return cfg
+
+
+def _parse_describe(args: Sequence[str]) -> dict[str, Any]:
+    cfg: dict[str, Any] = {"mode": "describe"}
+    desc_opts: dict[str, Any] = {}
+    keys: list[str] = []
+    pos_text: list[str] = []
+    dry_run = False
+
+    end_flags = False
+    index = 0
+    while index < len(args):
+        token = args[index]
+        eq = _split_eq(token)
+        if end_flags:
+            if _KEY_RE.match(token):
+                keys.append(token)
+            else:
+                pos_text.append(token)
+            index += 1
+            continue
+
+        if token == "--":
+            end_flags = True
+            index += 1
+        elif token in ("--text", "--description", "--desc", "--caption"):
+            desc_opts["text"] = _need(args, index, token, "describe")
+            index += 2
+        elif eq and eq[0] in ("--text", "--description", "--desc", "--caption"):
+            desc_opts["text"] = eq[1]
+            index += 1
+        elif token == "--append":
+            desc_opts["append"] = True
+            index += 1
+        elif token == "--clear":
+            desc_opts["clear"] = True
+            index += 1
+        elif token == "--dry-run":
+            dry_run = True
+            index += 1
+        elif token.startswith("-") and token != "-":
+            _err(f"describe: unknown option {token}")
+        elif _KEY_RE.match(token):
+            keys.append(token)
+            index += 1
+        else:
+            pos_text.append(token)
+            index += 1
+
+    if pos_text and "text" not in desc_opts:
+        desc_opts["text"] = " ".join(pos_text)
+    elif pos_text and "text" in desc_opts:
+        _err("describe: unexpected extra positional text alongside --text")
+
+    if not keys:
+        _err("describe: at least one mediaKey (AF1Qip...) is required")
+    if desc_opts.get("clear") and ("text" in desc_opts or desc_opts.get("append")):
+        _err("describe: cannot combine --clear with description text or --append")
+    if not desc_opts.get("clear") and "text" not in desc_opts:
+        _err("describe: specify description text or --clear")
+
+    cfg["keys"] = keys
+    if dry_run:
+        cfg["dryRun"] = True
+    cfg["extra"] = {"describe": desc_opts}
     return cfg
 
 
@@ -1294,6 +1365,8 @@ def parse_command(argv: Sequence[str] | None = None) -> Command:
         return _browser_cmd("download", _parse_download, cmd_name="download")
     if name == "edit":
         return _browser_cmd("edit", _parse_edit, cmd_name="edit")
+    if name == "describe":
+        return _browser_cmd("describe", _parse_describe, cmd_name="describe")
     if name == "unclassified":
         return _browser_cmd("unclassified", _parse_unclassified, cmd_name="unclassified")
 

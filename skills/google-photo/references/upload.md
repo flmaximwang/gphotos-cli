@@ -45,7 +45,7 @@ gphotos upload --dry-run /photos/IMG_0001.jpg
 Google Photos deduplicates by content hash. Re-uploading an unmodified file that
 already exists is skipped: the result reports `skippedLikely: true` and
 `newKeys: []`. To replace an existing photo with corrected EXIF, use
-`gphotos edit <key> --rewrite-exif` instead of re-uploading.
+`gphotos edit <key>` instead of re-uploading.
 
 ## Output
 
@@ -81,6 +81,6 @@ the files are valid.
 | Symptom | Fix |
 | --- | --- |
 | `no such file` | Use absolute or shell-expanded paths; directories are not accepted. |
-| `newKeys` empty, `skippedLikely: true` | The exact bytes already exist. Use `edit --rewrite-exif` to change metadata. |
+| `newKeys` empty, `skippedLikely: true` | The exact bytes already exist. Use `gphotos edit` to change metadata. |
 | Album not created | Another album with the same normalized title exists; check the title. |
 | Upload progress never completes | Sign in again in ego-browser, then retry; already-uploaded files are skipped by hash. |

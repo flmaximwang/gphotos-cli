@@ -299,14 +299,13 @@ Payment methods     Receipts            Recipes & menus Social
 
 | Command | Description |
 | --- | --- |
-| `gphotos edit date <key...> [options]` | Change date/time/timezone. |
-| `gphotos edit location <key...> [query] [--pick N]` | Add or change a location. |
-| `gphotos edit location --clear <key...>` | Remove a location. |
-| `gphotos edit description <key...> "text" [--append]` | Set, append, or clear the description. |
-| `gphotos edit <key...> [combined options]` | Apply several edits in one pass. |
-| `gphotos edit <key...> --rewrite-exif [--keep-old]` | Rewrite EXIF, re-upload, restore metadata/albums, then trash the old copy after verification. |
-| `gphotos edit location --auto <key...>` | Backfill missing GPS from the nearest geotagged photo. |
+| `gphotos edit date <key...> [options]` | File-backed date/time/timezone edit (EXIF rewrite + re-upload + verify). |
+| `gphotos edit location <key...> [query] [--pick N]` | File-backed location edit (place name via Nominatim or `lat,lng` -> EXIF GPS + re-upload + verify). |
+| `gphotos edit location --clear <key...>` | Remove GPS tags from the file and re-upload. |
+| `gphotos edit <key...> [combined options] [--replace yes\|no]` | Apply date/location edits in one pass (`--replace yes` trashes old copy after verification; `--replace no` / `--keep-old` keeps it). |
+| `gphotos edit location --auto <key...>` | Backfill missing GPS from the nearest geotagged photo into EXIF. |
 | `gphotos edit --auto-location <key...>` | Same as above, as a shortcut. |
+| `gphotos describe <key...> "text" [--append]` | Set, append, or clear (`--clear`) Google Photos item description (UI-backed). |
 
 Automatic location backfill options:
 

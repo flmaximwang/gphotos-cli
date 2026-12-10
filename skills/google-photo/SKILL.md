@@ -232,18 +232,22 @@ gphotos put --document Receipts <key>
 gphotos archive --allow-no-album <key>
 ```
 
-## edit: metadata and location backfill
+## edit and describe: metadata, MotionPhoto, and descriptions
 
 ```bash
-# Date/time/timezone
+# File-backed date/time/timezone edit (EXIF rewrite -> re-upload -> verify -> trash old)
 gphotos edit date <key> --date 2025.10.01 --time 14:30 --tz auto
 
-# Location by search, by pick, or cleared
+# File-backed location edit (Nominatim or lat,lng -> EXIF GPS -> re-upload -> verify)
 gphotos edit location <key> "Tokyo Tower"
 gphotos edit location <key> --clear-location
 
-# Description
-gphotos edit description <key> "text" --append
+# Keep old item instead of trashing after verification
+gphotos edit <key> --date 2025.10.01 --replace no
+
+# Item description (UI-backed; separated from `edit`)
+gphotos describe <key> "text" --append
+gphotos describe <key> --clear
 
 # Backfill missing GPS from the nearest geotagged photo within ±8h
 gphotos edit location --auto <key...>
@@ -256,9 +260,11 @@ Auto-location options: `--window-hours N` (search window, default 8, from config
 reports `backfilled`, `would_backfill`, `skipped_has_gps`, `no_anchor_within_window`,
 `no_timestamp`, or `error`. Photos that already have GPS are skipped by default.
 
-`--rewrite-exif` performs the download → ExifTool → re-upload → restore →
-verify → trash-old pipeline; it needs ExifTool and is the only path that touches
-the original file's EXIF.
+`gphotos edit` always runs the file-backed pipeline (download → ExifTool →
+MotionPhoto mux for Live Photos → re-upload → restore metadata/albums → verify via
+`fDcn4b` → trash old when `--replace yes`, the default). It never touches the web
+UI date/time or location editors; descriptions are edited separately via
+`gphotos describe`.
 
 ## Safety rules
 
@@ -277,7 +283,7 @@ the original file's EXIF.
 
 - `references/classify.md` — groups, presets, config, decision fields, retention.
 - `references/rate.md` — LAION V2, thresholds, devices, weights cache.
-- `references/edit.md` — date/location/description, EXIF rewrite, auto-location.
+- `references/edit.md` — file-backed date/location/MotionPhoto edit, auto-location, `describe`.
 - `references/archive.md` — individual and whole-album archive.
 - `references/delete.md` — photo trash vs album container deletion.
 - `references/upload.md` — uploads, albums, archiving, dedup.

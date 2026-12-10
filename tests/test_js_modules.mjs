@@ -25,6 +25,8 @@ const configMod = await load("lib/config.mjs");
 const tripMod = await load("lib/trip.mjs");
 const tzMod = await load("lib/tz.mjs");
 const exifMod = await load("lib/exif.mjs");
+const geocodeMod = await load("lib/geocode.mjs");
+const motionMod = await load("lib/motionphoto.mjs");
 const editMod = await load("edit.mjs");
 
 const {
@@ -676,4 +678,157 @@ test("edit: planAutoLocation falls back to coordinates for the query and honours
   const noAnchors = planAutoLocation([{ key: "y", ts: t0 }], [], { windowHours: 8 });
   assert.equal(noAnchors.byKey.get("y").status, "no_anchor_within_window");
   assert.equal(noAnchors.byKey.get("y").reason, "no_gps_anchors_available");
+});
+
+// ---------------------------------------------------------------------------
+// geocode.mjs — coordinate parsing + Nominatim lookup
+// ---------------------------------------------------------------------------
+
+test("geocode: parseCoordinatesQuery parses valid lat,lng and rejects out-of-range", () => {
+  assert.deepEqual(geocodeMod.parseCoordinatesQuery("35.6812, 139.7671"), {
+    lat: 35.6812,
+    lng: 139.7671,
+  });
+  assert.equal(geocodeMod.parseCoordinatesQuery("91.0, 10.0"), null);
+  assert.equal(geocodeMod.parseCoordinatesQuery("Tokyo Tower"), null);
+});
+
+test("geocode: resolveLocationTarget handles coords and Nominatim pick selection", async () => {
+  const direct = await geocodeMod.resolveLocationTarget("35.6812,139.7671");
+  assert.equal(direct.ok, true);
+  assert.equal(direct.source, "coordinates");
+  assert.equal(direct.lat, 35.6812);
+
+  const mockFetch = async () => ({
+    ok: true,
+    json: async () => [
+      { lat: "35.6586", lon: "139.7454", display_name: "Tokyo Tower, Minato, Japan", address: { country_code: "jp" } },
+      { lat: "35.6580", lon: "139.7450", display_name: "Tokyo Tower Station", address: { country_code: "jp" } },
+    ],
+  });
+  const picked2 = await geocodeMod.resolveLocationTarget("Tokyo Tower", {
+    pick: 2,
+    fetchImpl: mockFetch,
+  });
+  assert.equal(picked2.ok, true);
+  assert.equal(picked2.source, "nominatim");
+  assert.equal(picked2.lat, 35.658);
+  assert.equal(picked2.countryCode, "JP");
+
+  const outOfRange = await geocodeMod.resolveLocationTarget("Tokyo Tower", {
+    pick: 5,
+    fetchImpl: mockFetch,
+  });
+  assert.equal(outOfRange.ok, false);
+  assert.equal(outOfRange.code, "PICK_OUT_OF_RANGE");
+
+  const empty = await geocodeMod.resolveLocationTarget("NowhereXYZ", {
+    fetchImpl: async () => ({ ok: true, json: async () => [] }),
+  });
+  assert.equal(empty.ok, false);
+  assert.equal(empty.code, "LOCATION_NOT_FOUND");
+});
+
+// ---------------------------------------------------------------------------
+// motionphoto.mjs — ISOBMFF layout validation, Samsung SEFT, XMP builder
+// ---------------------------------------------------------------------------
+
+function makeBox(type, payload) {
+  const buf = Buffer.alloc(8 + payload.length);
+  buf.writeUInt32BE(buf.length, 0);
+  buf.write(type, 4, 4, "ascii");
+  payload.copy(buf, 8);
+  return buf;
+}
+
+test("motionphoto: validateMotionPhotoLayout accepts trailing mpvd and rejects mpvd-before-mdat", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gphotos-mp-test-"));
+  try {
+    const ftyp = makeBox("ftyp", Buffer.from("heic\x00\x00\x00\x00heic"));
+    const meta = makeBox("meta", Buffer.alloc(16));
+    const mdat = makeBox("mdat", Buffer.from("image-bytes"));
+    const fakeVideo = Buffer.from("fake-mov-stream");
+    const { trailer: mpvd } = motionMod.buildSamsungTagsBuffer(
+      fakeVideo,
+      "heic",
+      ftyp.length + meta.length + mdat.length
+    );
+
+    const goodPath = path.join(tmpDir, "good.heic");
+    fs.writeFileSync(goodPath, Buffer.concat([ftyp, meta, mdat, mpvd]));
+    const goodCheck = motionMod.validateMotionPhotoLayout(goodPath, "heic");
+    assert.equal(goodCheck.ok, true);
+    assert.deepEqual(
+      goodCheck.boxes,
+      ["ftyp", "meta", "mdat", "mpvd"]
+    );
+
+    const badPath = path.join(tmpDir, "bad.heic");
+    // Reproduces the #2/#3 exiftool corruption: mpvd sits before mdat
+    fs.writeFileSync(badPath, Buffer.concat([ftyp, meta, mpvd, mdat]));
+    const badCheck = motionMod.validateMotionPhotoLayout(badPath, "heic");
+    assert.equal(badCheck.ok, false);
+    assert.match(badCheck.error, /must end with \[mdat, mpvd\]/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("motionphoto: buildMotionPhotoXmp preserves existing tags and injects Container:Directory", () => {
+  const existing = `<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:HDRGainMap="http://ns.apple.com/HDRGainMap/1.0/"
+    xmlns:exif="http://ns.adobe.com/exif/1.0/"
+    exif:DateTimeOriginal="2026-10-01T12:34:00+08:00">
+   <HDRGainMap:HDRGainMapVersion>65536</HDRGainMap:HDRGainMapVersion>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>`;
+
+  const xmp = motionMod.buildMotionPhotoXmp(existing, {
+    primaryMime: "image/heic",
+    videoMime: "video/quicktime",
+    padding: 8,
+    motionLength: 2923425,
+    timestampUs: 1500000,
+  });
+
+  assert.match(xmp, /GCamera:MotionPhoto="1"/);
+  assert.match(xmp, /GCamera:MotionPhotoVersion="1"/);
+  assert.match(xmp, /GCamera:MotionPhotoPresentationTimestampUs="1500000"/);
+  assert.match(xmp, /Item:Mime="image\/heic"/);
+  assert.match(xmp, /Item:Padding="8"/);
+  assert.match(xmp, /Item:Mime="video\/quicktime"/);
+  assert.match(xmp, /Item:Length="2923425"/);
+  assert.match(xmp, /exif:DateTimeOriginal="2026-10-01T12:34:00\+08:00"/);
+  assert.match(xmp, /<HDRGainMap:HDRGainMapVersion>65536<\/HDRGainMap:HDRGainMapVersion>/);
+});
+
+test("motionphoto: detectEmbeddedMotionPhoto and unpackMotionPhoto extract primary + video cleanly", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gphotos-unpack-"));
+  try {
+    const ftyp = makeBox("ftyp", Buffer.from("heic\x00\x00\x00\x00heic"));
+    const meta = makeBox("meta", Buffer.alloc(16));
+    const mdat = makeBox("mdat", Buffer.from("primary-heic-payload"));
+    const primaryBuf = Buffer.concat([ftyp, meta, mdat]);
+    const movBox = makeBox("ftyp", Buffer.from("qt  \x00\x00\x00\x00qt  "));
+    const movMoov = makeBox("moov", Buffer.from("video-atoms"));
+    const fakeMov = Buffer.concat([movBox, movMoov]);
+    const { trailer: mpvd } = motionMod.buildSamsungTagsBuffer(fakeMov, "heic", primaryBuf.length);
+
+    const muxedPath = path.join(tmpDir, "IMG_4523_mp.heic");
+    fs.writeFileSync(muxedPath, Buffer.concat([primaryBuf, mpvd]));
+
+    const detected = motionMod.detectEmbeddedMotionPhoto(muxedPath);
+    assert.equal(detected.isMotionPhoto, true);
+    assert.equal(detected.format, "heic");
+
+    const unpacked = motionMod.unpackMotionPhoto(muxedPath, path.join(tmpDir, "out"));
+    assert.ok(unpacked);
+    assert.deepEqual(fs.readFileSync(unpacked.primaryPath), primaryBuf);
+    assert.deepEqual(fs.readFileSync(unpacked.videoPath), fakeMov);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
