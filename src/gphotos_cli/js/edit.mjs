@@ -970,6 +970,24 @@ async function editDateOnPage(page, dateEdit, { preMeta = null, dryRun, log }) {
     { timeoutMs: 10000, intervalMs: 250, desc: "edit date dialog" }
   );
   await page.waitForTimeout(300);
+  // The TZ option list renders asynchronously: right after the dialog opens it holds
+  // only the currently selected offset, and the full list arrives a few hundred ms
+  // later. Snapshotting too early leaves availableTzValues short and makes any TZ
+  // change fail with UNSUPPORTED_TIMEZONE. Poll until the full list settles.
+  try {
+    await waitFor(
+      page,
+      () =>
+        page.evaluate(() =>
+          document.querySelectorAll('[role="dialog"] [role="listbox"] [role="option"]').length >= 2
+        ),
+      { timeoutMs: 4000, intervalMs: 100, desc: "timezone option list" }
+    );
+  } catch {
+    // Fall through: a photo whose dialog really has a single offset will be
+    // reported by the UNSUPPORTED_TIMEZONE guard below.
+  }
+  await page.waitForTimeout(150);
 
   const dlgState = await page.evaluate(() => {
     const dlg = document.querySelector('[role="dialog"]');
@@ -987,12 +1005,6 @@ async function editDateOnPage(page, dateEdit, { preMeta = null, dryRun, log }) {
     const Minutes = mapField(findInp(/^(Minutes|Minute|分|分钟)$/i));
     const AMPM = mapField(findInp(/^(AM\/PM|上午\/下午)$/i));
 
-    const tzOpts = [...dlg.querySelectorAll('[role="listbox"] [role="option"]')].map(o => ({
-      dataValue: o.getAttribute("data-value"),
-      selected: o.getAttribute("aria-selected") === "true",
-      text: (o.innerText || "").replace(/\s+/g, " ").trim().slice(0, 80),
-    }));
-    const selectedTz = tzOpts.find(o => o.selected) || null;
     const tzCombo = dlg.querySelector('div[role="combobox"]');
     const tzComboRect = tzCombo
       ? (() => {
@@ -1000,6 +1012,14 @@ async function editDateOnPage(page, dateEdit, { preMeta = null, dryRun, log }) {
           return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
         })()
       : null;
+
+    // Use page-level query to capture all 32 TZ options regardless of listbox visibility
+    const tzOpts = [...document.querySelectorAll('[role="listbox"] [role="option"]')].map(o => ({
+      dataValue: o.getAttribute("data-value"),
+      selected: o.getAttribute("aria-selected") === "true",
+      text: (o.innerText || "").replace(/\s+/g, " ").trim().slice(0, 80),
+    })).filter(o => o.dataValue != null);
+    const selectedTz = tzOpts.find(o => o.selected) || null;
 
     return {
       Year,
@@ -1011,7 +1031,7 @@ async function editDateOnPage(page, dateEdit, { preMeta = null, dryRun, log }) {
       hasAmPm: Boolean(AMPM),
       tzDataValue: selectedTz ? selectedTz.dataValue : null,
       tzText: selectedTz ? selectedTz.text : null,
-      availableTzValues: tzOpts.map(o => o.dataValue).filter(v => v != null),
+      availableTzValues: tzOpts.map(o => o.dataValue),
       tzComboRect,
     };
   });
