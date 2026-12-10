@@ -103,6 +103,38 @@ Output:
 }
 ```
 
+## Bulk-trashing old photos via album view
+
+`gphotos delete <key...>` selects keys in the **main feed**, which requires
+scrolling back to the target's date — impractical for years-old photos (a 2019
+album in a 10k+ library never loads).
+
+Workaround — do the trashing on the album page instead:
+
+1. `page.goto("https://photos.google.com/album/<albumKey>")`
+2. Import `selectAllByKeys` from `js/lib/selection.mjs` and pass the drop keys.
+   It selects them page by page inside the album (no date scrolling needed).
+3. `page.snapshot()` → find the `More options` button that comes **after**
+   `Create or add to album` in the selection toolbar → click by its `ref`.
+4. In that menu click the `Move to trash` menuitem (the menu also holds
+   "Download", "Edit date & time", "Remove from album").
+5. Confirm with the dialog's own `Move to trash` button
+   (`[role=dialog] button` with exact text `Move to trash`). Success shows
+   `"N moved to trash"` + Undo.
+
+Gotchas:
+
+- `Shift+3` on the **album page** opens "Remove items? / Remove" = remove from
+  album only, NOT trash. The toolbar itself has no trash button there — it is
+  inside the selection's `More options` menu.
+- Two `More options` buttons share the same coordinates (header create menu vs
+  selection toolbar), so geometric selection picks the wrong one. Use the
+  snapshot ref.
+- Album selection count text lags ("278 selected" while 285 are selected);
+  trust the `selectAllByKeys` return length.
+- Verify afterwards with `listAlbumItems(page, albumKey)` from `js/lib/rpc.mjs`:
+  check the new count and that no dropped key is still present.
+
 ## Undo
 
 Photo deletion is reversible from Google Photos Trash within the retention
